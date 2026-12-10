@@ -7,17 +7,36 @@ services:
       POSTGRES_DB: churn_engine
     ports:
       - "5432:5432"
+    volumes:
+      - ../postgres/migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d churn_engine"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   clickhouse:
     image: clickhouse/clickhouse-server:24.8-alpine
     ports:
       - "8123:8123"
       - "9000:9000"
+    volumes:
+      - ../clickhouse/migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "clickhouse-client --query 'SELECT 1'"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   redis:
     image: redis:7-alpine
     ports:
       - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   api:
     build:
@@ -28,6 +47,9 @@ services:
     ports:
       - "8000:8000"
     depends_on:
-      - postgres
-      - clickhouse
-      - redis
+      postgres:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
