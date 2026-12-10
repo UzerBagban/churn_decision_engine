@@ -21,6 +21,102 @@ class AccountRecord(BaseModel):
     status: Literal["active", "churned", "paused"] = "active"
 
 
+class UsageEventRecord(BaseModel):
+    """Product telemetry usage event for an account."""
+
+    event_id: str
+    account_id: str
+    feature_name: str
+    event_time: datetime
+    event_date: str
+    session_id: str
+    active_seats: int = Field(default=1, ge=0)
+    api_calls: int = Field(default=1, ge=0)
+    login_count: int = Field(default=1, ge=0)
+    onboarding_completion_pct: float = Field(default=0.0, ge=0.0, le=1.0)
+
+
+class SupportTicketRecord(BaseModel):
+    """Customer support ticket telemetry record."""
+
+    ticket_id: str
+    account_id: str
+    created_at: datetime
+    resolved_at: datetime | None = None
+    severity: Literal["low", "medium", "high", "critical"]
+    sla_hours: float = Field(ge=0.0)
+    escalated: bool = False
+    status: Literal["open", "resolved", "escalated"] = "resolved"
+
+
+class ChurnLabelRecord(BaseModel):
+    """Point-in-time churn outcome label anchored at anchor_date."""
+
+    label_id: str
+    account_id: str
+    anchor_date: datetime
+    horizon_start: datetime
+    horizon_end: datetime
+    churned: Literal[0, 1]
+    cancellation_date: datetime | None = None
+    churn_reason: str | None = None
+
+
+class ChurnPredictionRecord(BaseModel):
+    """Persisted model prediction record."""
+
+    prediction_id: str
+    account_id: str
+    anchor_date: datetime
+    churn_probability: float = Field(ge=0.0, le=1.0)
+    confidence_score: float = Field(ge=0.0, le=1.0)
+    risk_tier: Literal["low", "medium", "high", "critical"]
+    model_version: str
+    top_shap_drivers: str
+    created_at: datetime
+
+
+class SavePlayRecord(BaseModel):
+    """Recommended or dispatched retention save play."""
+
+    play_id: str
+    account_id: str
+    prediction_id: str
+    playbook_name: str
+    channel: str
+    expected_save_value: float
+    counterfactual_json: str | None = None
+    status: Literal["recommended", "dispatched", "saved", "churned"] = "recommended"
+    created_at: datetime
+    updated_at: datetime
+
+
+class OutreachLogRecord(BaseModel):
+    """Outreach execution log linked to a save play."""
+
+    outreach_id: str
+    play_id: str | None = None
+    account_id: str
+    channel: str
+    playbook_name: str
+    status: Literal["queued", "sent", "delivered", "responded", "failed"] = "queued"
+    dispatched_at: datetime
+    response_at: datetime | None = None
+    metadata_json: str | None = None
+
+
+class AuditLogRecord(BaseModel):
+    """Immutable audit trail entry."""
+
+    audit_id: str
+    actor: str
+    action: str
+    resource_type: str
+    resource_id: str
+    details_json: str | None = None
+    created_at: datetime
+
+
 class CustomerFeatureVector(BaseModel):
     """Point-in-time feature vector anchored at anchor_date."""
 
