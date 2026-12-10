@@ -1,0 +1,10 @@
+temporal:
+  observation_window_days: 90
+  buffer_window_days: 14
+  prediction_horizon_days: 60
+
+storage:
+  local_dialect: sqlite
+  local_path: ./data/churn_engine.db
+  prod_oltp: postgresql
+  prod_telemetry: clickhouse

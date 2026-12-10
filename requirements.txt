@@ -1,0 +1,37 @@
+# Core & Config
+python-dotenv>=1.0.1
+pydantic>=2.7.0
+pyyaml>=6.0.1
+
+# API & Serving
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+httpx>=0.27.0
+redis>=5.0.0
+
+# Data & ML
+pandas>=2.2.0
+numpy>=1.26.0
+scikit-learn>=1.5.0
+xgboost>=2.1.0
+imbalanced-learn>=0.12.0
+optuna>=3.6.0
+joblib>=1.4.0
+
+# Explainability & Counterfactuals
+shap>=0.46.0
+dice-ml>=0.11
+
+# Storage & Migrations (Staging/Prod)
+sqlalchemy[asyncio]>=2.0.30
+asyncpg>=0.29.0
+alembic>=1.13.0
+clickhouse-connect>=0.7.0
+
+# Monitoring & Reporting
+evidently>=0.7.0
+scipy>=1.13.0
+matplotlib>=3.9.0
+
+# Testing
+pytest>=8.2.0

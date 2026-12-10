@@ -1,0 +1,12 @@
+strategy:
+  default_intervention_cost_usd: 250.0
+  default_save_lift: 0.35
+  immutable_features:
+    - monetary_arr_usd
+    - tenure_days
+    - plan_tier
+    - industry
+  mutable_bounds:
+    seat_utilization_pct: [0.05, 1.0]
+    onboarding_completion_pct: [0.0, 1.0]
+    avg_ticket_sla_hours: [0.5, 72.0]
