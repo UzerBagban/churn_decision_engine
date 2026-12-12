@@ -1,0 +1,85 @@
+# High-Availability Cloudflare Tunnel (cloudflared) Deployment.
+# Uses a token-based, remotely managed tunnel configured in Cloudflare Zero Trust
+# to route public hostnames to internal cluster services:
+#   - churn-api.<your-domain> -> http://api:8000
+#   - churn-ui.<your-domain>  -> http://frontend:80
+# See docs/cloudflare_one.md and infra/cloudflare/cloudflared-config.example.yaml.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cloudflared
+  labels:
+    app: cloudflared
+    app.kubernetes.io/name: churn-decision-engine
+  annotations:
+    cloudflare.com/tunnel-origins: "http://api:8000,http://frontend:80"
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: cloudflared
+  template:
+    metadata:
+      labels:
+        app: cloudflared
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app: cloudflared
+                topologyKey: kubernetes.io/hostname
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: cloudflared
+          image: cloudflare/cloudflared:2025.2.1
+          command: ["cloudflared"]
+          args: ["tunnel", "--no-autoupdate", "run"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: TUNNEL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: churn-engine-secrets
+                  key: CLOUDFLARE_TUNNEL_TOKEN
+            - name: TUNNEL_METRICS
+              value: "0.0.0.0:2000"
+          ports:
+            - name: metrics
+              containerPort: 2000
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "256Mi"
+          livenessProbe:
+            httpGet:
+              path: /ready
+              port: 2000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 2000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          volumeMounts:
+            - name: tmp-storage
+              mountPath: /tmp
+      volumes:
+        - name: tmp-storage
+          emptyDir: {}

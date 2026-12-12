@@ -67,3 +67,14 @@ Store `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` in your secret manager
 3. **Service token flow:** Verify `curl -H "CF-Access-Client-Id: ..." -H "CF-Access-Client-Secret: ..." https://churn-api.<your-domain>/api/health` returns `200` without an interactive login redirect (note: strict service token mode returns `401`/`403` on failure).
 4. **Logs:** Inspect **Access authentication logs** and **Tunnel connector health** in Zero Trust Dashboard.
 5. **Rollback:** Detach the Access policy or scale down the pilot DNS route in Cloudflare Zero Trust without exposing origin firewall ports.
+
+---
+
+## 4. Kubernetes & Docker Deployment Artifacts
+
+- [`infra/k8s/configmap-secrets.yaml`](../infra/k8s/configmap-secrets.yaml) — Non-secret `ConfigMap` (`churn-engine-config`) and empty-template `Secret` (`churn-engine-secrets`) for `API_AUTH_KEY`, database/Redis URLs, `CLOUDFLARE_TUNNEL_TOKEN`, `CF_ACCESS_CLIENT_ID`/`CF_ACCESS_CLIENT_SECRET`, and outreach/SMTP credentials.
+- [`infra/k8s/cloudflared.yaml`](../infra/k8s/cloudflared.yaml) — HA `cloudflared` Deployment (`replicas: 2`, `podAntiAffinity`, non-root `securityContext`, `cloudflared tunnel --no-autoupdate run`) routing public hostnames to `http://api:8000` and `http://frontend:80`.
+- [`infra/k8s/api-deployment.yaml`](../infra/k8s/api-deployment.yaml) — Hardened FastAPI Deployment and ClusterIP `api` Service (`:8000`) wired to `churn-engine-config` and `churn-engine-secrets`.
+- [`infra/k8s/worker-cronjobs.yaml`](../infra/k8s/worker-cronjobs.yaml) — Scheduled Kubernetes `CronJob` manifests for `batch_score` (`python -m src.workers.batch_score`) and `drift_check` (`python -m src.workers.drift_check`).
+- [`infra/cloudflare/cloudflared-config.example.yaml`](../infra/cloudflare/cloudflared-config.example.yaml) — Reference ingress YAML for local/declarative tunnel testing.
+- [`infra/docker/docker-compose.yml`](../infra/docker/docker-compose.yml) — Local/staging Docker Compose stack (`postgres`, `clickhouse`, `redis`, `api`, plus optional `worker` and `frontend` profiles).

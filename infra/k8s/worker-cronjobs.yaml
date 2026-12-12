@@ -1,0 +1,192 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: churn-batch-score
+  labels:
+    app: churn-batch-score
+    app.kubernetes.io/name: churn-decision-engine
+spec:
+  schedule: "0 2 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels:
+            app: churn-batch-score
+        spec:
+          restartPolicy: OnFailure
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: batch-score
+              image: churn-decision-worker:v1.0.0
+              command: ["python", "-m", "src.workers.batch_score"]
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              envFrom:
+                - configMapRef:
+                    name: churn-engine-config
+              env:
+                - name: POSTGRES_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: churn-engine-secrets
+                      key: POSTGRES_URL
+                - name: CLICKHOUSE_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: churn-engine-secrets
+                      key: CLICKHOUSE_PASSWORD
+                - name: REDIS_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: churn-engine-secrets
+                      key: REDIS_URL
+                - name: API_AUTH_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: churn-engine-secrets
+                      key: API_AUTH_KEY
+                - name: CF_ACCESS_CLIENT_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: churn-engine-secrets
+                      key: CF_ACCESS_CLIENT_ID
+                - name: CF_ACCESS_CLIENT_SECRET
+                  valueFrom:
+                    secretKeyRef:
+                      name: churn-engine-secrets
+                      key: CF_ACCESS_CLIENT_SECRET
+                - name: SLACK_WEBHOOK_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: churn-engine-secrets
+                      key: SLACK_WEBHOOK_URL
+                - name: OUTREACH_WEBHOOK_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: churn-engine-secrets
+                      key: OUTREACH_WEBHOOK_URL
+              resources:
+                requests:
+                  cpu: "250m"
+                  memory: "512Mi"
+                limits:
+                  cpu: "1000m"
+                  memory: "1Gi"
+              volumeMounts:
+                - name: tmp-storage
+                  mountPath: /tmp
+                - name: app-data
+                  mountPath: /app/data
+          volumes:
+            - name: tmp-storage
+              emptyDir: {}
+            - name: app-data
+              emptyDir: {}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: churn-drift-check
+  labels:
+    app: churn-drift-check
+    app.kubernetes.io/name: churn-decision-engine
+spec:
+  schedule: "0 3 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels:
+            app: churn-drift-check
+        spec:
+          restartPolicy: OnFailure
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: drift-check
+              image: churn-decision-worker:v1.0.0
+              command: ["python", "-m", "src.workers.drift_check"]
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              envFrom:
+                - configMapRef:
+                    name: churn-engine-config
+              env:
+                - name: POSTGRES_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: churn-engine-secrets
+                      key: POSTGRES_URL
+                - name: CLICKHOUSE_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: churn-engine-secrets
+                      key: CLICKHOUSE_PASSWORD
+                - name: REDIS_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: churn-engine-secrets
+                      key: REDIS_URL
+                - name: API_AUTH_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: churn-engine-secrets
+                      key: API_AUTH_KEY
+                - name: CF_ACCESS_CLIENT_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: churn-engine-secrets
+                      key: CF_ACCESS_CLIENT_ID
+                - name: CF_ACCESS_CLIENT_SECRET
+                  valueFrom:
+                    secretKeyRef:
+                      name: churn-engine-secrets
+                      key: CF_ACCESS_CLIENT_SECRET
+                - name: SLACK_WEBHOOK_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: churn-engine-secrets
+                      key: SLACK_WEBHOOK_URL
+              resources:
+                requests:
+                  cpu: "250m"
+                  memory: "512Mi"
+                limits:
+                  cpu: "1000m"
+                  memory: "1Gi"
+              volumeMounts:
+                - name: tmp-storage
+                  mountPath: /tmp
+                - name: app-data
+                  mountPath: /app/data
+                - name: app-reports
+                  mountPath: /app/reports
+          volumes:
+            - name: tmp-storage
+              emptyDir: {}
+            - name: app-data
+              emptyDir: {}
+            - name: app-reports
+              emptyDir: {}
