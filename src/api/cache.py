@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 from typing import Any, Sequence
+
+logger = logging.getLogger(__name__)
 
 
 class HybridCache:
@@ -28,14 +31,17 @@ class HybridCache:
     def get(self, key: str) -> Any | None:
         """Retrieve a JSON-deserialized value if present and not expired."""
         if self._redis is not None:
-            raw = self._redis.get(key)
-            if raw is None:
+            try:
+                raw = self._redis.get(key)
+                if raw is None:
+                    with self._lock:
+                        self._misses += 1
+                    return None
                 with self._lock:
-                    self._misses += 1
-                return None
-            with self._lock:
-                self._hits += 1
-            return json.loads(raw)
+                    self._hits += 1
+                return json.loads(raw)
+            except Exception as exc:
+                logger.warning("Redis get failed for %s; falling back to memory: %s", key, exc)
 
         with self._lock:
             entry = self._store.get(key)
@@ -52,11 +58,14 @@ class HybridCache:
 
     def set(self, key: str, value: Any, ttl_seconds: int | None = None) -> None:
         """Store a JSON-serializable value with TTL."""
-        ttl = ttl_seconds if ttl_seconds is not None else self._default_ttl
+        ttl = max(int(ttl_seconds if ttl_seconds is not None else self._default_ttl), 1)
         payload = json.dumps(value)
         if self._redis is not None:
-            self._redis.set(key, payload, ex=ttl)
-            return
+            try:
+                self._redis.set(key, payload, ex=ttl)
+                return
+            except Exception as exc:
+                logger.warning("Redis set failed for %s; falling back to memory: %s", key, exc)
 
         with self._lock:
             self._store[key] = (time.monotonic() + ttl, payload)
@@ -125,8 +134,6 @@ class HybridCache:
                     self._invalidations += removed
                 return removed
 
-            if prefix is None and hasattr(self._redis, "flushdb"):
-                self._redis.flushdb()
             return 0
 
         with self._lock:

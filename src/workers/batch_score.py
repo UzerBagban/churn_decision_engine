@@ -187,7 +187,15 @@ def run_batch_scoring(
     cfg = get_config()
     resolved_db = Path(db_path) if db_path is not None else cfg.db_path
     resolved_model_dir = Path(model_dir) if model_dir is not None else cfg.model_dir
-    resolved_model_name = model_name or cfg.primary_model_type
+    if model_name is not None:
+        resolved_model_name = model_name
+    else:
+        from src.api.app import _select_model_artifact_name
+
+        resolved_model_name = (
+            _select_model_artifact_name(resolved_model_dir, cfg.primary_model_type)
+            or cfg.primary_model_type
+        )
     resolved_obs_days = observation_days if observation_days is not None else cfg.observation_window_days
     anchor_ts = _ensure_utc_timestamp(anchor_date if anchor_date is not None else datetime.now(timezone.utc).isoformat())
     anchor_iso = anchor_ts.isoformat()

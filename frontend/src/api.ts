@@ -41,6 +41,15 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   strategies: (limit = 50) => requestJson<StrategiesResponse>(`/api/strategies?limit=${limit}`),
+  prioritizeStrategies: (params: {
+    budget_usd?: number | null;
+    min_expected_save_value?: number | null;
+    max_plays?: number;
+  }) =>
+    requestJson<StrategiesResponse>("/api/strategies/prioritize", {
+      method: "POST",
+      body: JSON.stringify(params),
+    }),
   dispatchOutreach: (accountId: string, playbookName: string, channel: string) =>
     requestJson<{ status: string; account_id: string }>("/api/outreach/dispatch", {
       method: "POST",

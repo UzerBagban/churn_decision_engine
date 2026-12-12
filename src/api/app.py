@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import math
 from contextlib import asynccontextmanager
+import logging
 from pathlib import Path
 from typing import Any, AsyncIterator
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 import pandas as pd
 
 from src.api.cache import HybridCache
@@ -31,6 +35,8 @@ from src.models.predictor import ChurnPredictor
 from src.models.registry import list_model_artifacts, load_model_bundle
 from src.strategy.save_engine import load_intervention_config
 
+logger = logging.getLogger(__name__)
+
 
 def _init_cache(config: AppConfig) -> HybridCache:
     """Initialize Redis-backed HybridCache or fall back to in-memory TTL cache."""
@@ -41,8 +47,8 @@ def _init_cache(config: AppConfig) -> HybridCache:
             client = redis.Redis.from_url(config.redis_url, decode_responses=True)
             client.ping()
             return HybridCache(redis_client=client)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Redis unavailable; falling back to in-memory cache: %s", exc)
     return HybridCache(redis_client=None)
 
 
@@ -174,7 +180,8 @@ def _load_serving_artifacts(app: FastAPI, cfg: AppConfig) -> None:
 
     try:
         model, metadata = load_model_bundle(cfg.model_dir, model_name)
-    except Exception:
+    except Exception as exc:
+        logger.warning("Failed to load model artifact %s: %s", model_name, exc)
         return
 
     feature_names = [str(f) for f in metadata.get("feature_names", [])] or list(CANONICAL_FEATURES)
@@ -194,7 +201,8 @@ def _load_serving_artifacts(app: FastAPI, cfg: AppConfig) -> None:
 
     try:
         app.state.explainer = ShapChurnExplainer(model, feature_names=feature_names)
-    except Exception:
+    except Exception as exc:
+        logger.warning("Failed to initialize TreeSHAP explainer: %s", exc)
         app.state.explainer = None
 
 
@@ -245,12 +253,27 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         yield
 
     app = FastAPI(title=cfg.app_name, lifespan=lifespan)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_exception_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
+        def _sanitize(obj: Any) -> Any:
+            if isinstance(obj, float) and not math.isfinite(obj):
+                return str(obj)
+            if isinstance(obj, dict):
+                return {k: _sanitize(v) for k, v in obj.items()}
+            if isinstance(obj, list):
+                return [_sanitize(v) for v in obj]
+            return obj
+
+        return JSONResponse(status_code=422, content={"detail": _sanitize(exc.errors())})
+
+    allow_creds = "*" not in cfg.cors_origins
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(cfg.cors_origins),
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_credentials=allow_creds,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type", "Authorization", "X-API-Key"],
     )
     app.include_router(router)
     return app

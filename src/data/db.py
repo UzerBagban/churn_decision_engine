@@ -213,20 +213,36 @@ def execute_write(
         conn.close()
 
 
+import re
+
+_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_ALLOWED_OPS = {"=", "<=", ">=", "<", ">"}
+
+
 def _build_filtered_query(
     table: str,
     filters: Sequence[tuple[str, str, Any]],
     order_by: str,
 ) -> tuple[str, list[Any]]:
     """Construct a parameterized SELECT query from validated column filters."""
+    if table not in CANONICAL_TABLES:
+        raise ValueError(f"Unsupported table: {table}")
+    order_parts = [part.strip() for part in order_by.split(",") if part.strip()]
+    if not order_parts or not all(_IDENT_RE.match(part) for part in order_parts):
+        raise ValueError(f"Invalid order_by clause: {order_by}")
+
     clauses: list[str] = []
     params: list[Any] = []
     for col, op, val in filters:
+        if not _IDENT_RE.match(col):
+            raise ValueError(f"Invalid column name: {col}")
+        if op not in _ALLOWED_OPS:
+            raise ValueError(f"Unsupported operator: {op}")
         if val is not None:
             clauses.append(f"{col} {op} ?")
             params.append(val)
     where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-    return f"SELECT * FROM {table}{where_sql} ORDER BY {order_by};", params
+    return f"SELECT * FROM {table}{where_sql} ORDER BY {', '.join(order_parts)};", params
 
 
 def load_accounts(db_path: Path | str, status: str | None = None) -> pd.DataFrame:

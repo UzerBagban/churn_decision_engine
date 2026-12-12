@@ -1,0 +1,16 @@
+# Example cloudflared ingress reference for local/declarative testing.
+# For production, prefer a remotely managed, token-based tunnel with >= 2 replicas.
+# Never commit real tunnel UUIDs, credentials files, or tokens.
+
+tunnel: <TUNNEL_UUID>
+credentials-file: /etc/cloudflared/<TUNNEL_UUID>.json
+
+ingress:
+  - hostname: churn-api.example.com
+    service: http://api:8000
+    originRequest:
+      connectTimeout: 10s
+      noTLSVerify: false
+  - hostname: churn-ui.example.com
+    service: http://frontend:80
+  - service: http_status:404

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Any, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ShapDriver(BaseModel):
@@ -24,6 +24,8 @@ class CounterfactualOption(BaseModel):
 
 class PredictRequest(BaseModel):
     """Real-time churn prediction request."""
+
+    model_config = ConfigDict(allow_inf_nan=False)
 
     account_id: str = Field(min_length=1)
     arr_usd: float = Field(ge=0.0)
@@ -57,6 +59,8 @@ class PredictResponse(BaseModel):
 
 class ExplainRequest(BaseModel):
     """Request for local TreeSHAP attributions and actionable counterfactual recourse."""
+
+    model_config = ConfigDict(allow_inf_nan=False)
 
     account_id: str = Field(min_length=1)
     arr_usd: float | None = Field(default=None, ge=0.0)
@@ -125,6 +129,8 @@ class CustomersResponse(BaseModel):
 class StrategyAccountInput(BaseModel):
     """Account payload for save-play prioritization."""
 
+    model_config = ConfigDict(allow_inf_nan=False)
+
     account_id: str = Field(min_length=1)
     arr_usd: float | None = Field(default=None, ge=0.0)
     churn_probability: float | None = Field(default=None, ge=0.0, le=1.0)
@@ -146,6 +152,8 @@ class StrategyAccountInput(BaseModel):
 
 class PrioritizeStrategiesRequest(BaseModel):
     """Request to compute and rank retention save plays by Expected Save Value."""
+
+    model_config = ConfigDict(allow_inf_nan=False)
 
     accounts: list[StrategyAccountInput] | None = None
     save_lift: float | None = Field(default=None, gt=0.0, le=1.0)

@@ -43,6 +43,7 @@ class AppConfig:
 
     api_host: str = field(default_factory=lambda: os.getenv("API_HOST", "0.0.0.0"))
     api_port: int = field(default_factory=lambda: int(os.getenv("API_PORT", "8000")))
+    api_auth_key: str = field(default_factory=lambda: os.getenv("API_AUTH_KEY", ""))
     cors_origins: tuple[str, ...] = field(
         default_factory=lambda: tuple(
             origin.strip()

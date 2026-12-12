@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 from pathlib import Path
 from typing import Any, Mapping
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from src.api.schemas import (
     CacheInvalidateRequest,
@@ -46,9 +47,25 @@ from src.strategy.save_engine import (
 router = APIRouter(prefix="/api")
 
 
+def _require_api_auth(request: Request) -> None:
+    """Enforce X-API-Key or Bearer token on mutating routes when API_AUTH_KEY is configured."""
+    expected = str(getattr(request.app.state.config, "api_auth_key", "") or "")
+    if not expected:
+        return
+    api_key = request.headers.get("x-api-key", "")
+    auth_header = request.headers.get("authorization", "")
+    bearer = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+    provided = api_key or bearer
+    if not provided or not hmac.compare_digest(provided, expected):
+        raise HTTPException(status_code=401, detail="Unauthorized: invalid or missing API key")
+
+
 def _payload_to_feature_dict(payload: Mapping[str, Any]) -> dict[str, Any]:
     """Convert API request fields into canonical model feature dictionary."""
-    arr_val = float(payload.get("arr_usd", payload.get("monetary_arr_usd", 0.0)))
+    raw_arr = payload.get("arr_usd")
+    if raw_arr is None:
+        raw_arr = payload.get("monetary_arr_usd", 0.0)
+    arr_val = float(raw_arr if raw_arr is not None else 0.0)
     return {
         "recency_days": float(payload.get("recency_days", 15.0)),
         "frequency_30d": int(payload.get("frequency_30d", 10)),
@@ -241,25 +258,22 @@ def list_customers(
     base_from = """
         FROM accounts a
         LEFT JOIN (
-            SELECT cp1.account_id, cp1.churn_probability, cp1.confidence_score,
-                   cp1.risk_tier, cp1.anchor_date
-            FROM churn_predictions cp1
-            INNER JOIN (
-                SELECT account_id, MAX(created_at) AS max_created
+            SELECT account_id, churn_probability, confidence_score, risk_tier, anchor_date
+            FROM (
+                SELECT account_id, churn_probability, confidence_score, risk_tier, anchor_date,
+                       ROW_NUMBER() OVER (PARTITION BY account_id ORDER BY created_at DESC, prediction_id DESC) AS rn
                 FROM churn_predictions
-                GROUP BY account_id
-            ) latest_cp
-            ON cp1.account_id = latest_cp.account_id AND cp1.created_at = latest_cp.max_created
+            ) ranked_cp
+            WHERE rn = 1
         ) lp ON a.account_id = lp.account_id
         LEFT JOIN (
-            SELECT sp1.account_id, sp1.playbook_name, sp1.expected_save_value
-            FROM save_plays sp1
-            INNER JOIN (
-                SELECT account_id, MAX(updated_at) AS max_updated
+            SELECT account_id, playbook_name, expected_save_value
+            FROM (
+                SELECT account_id, playbook_name, expected_save_value,
+                       ROW_NUMBER() OVER (PARTITION BY account_id ORDER BY updated_at DESC, play_id DESC) AS rn
                 FROM save_plays
-                GROUP BY account_id
-            ) latest_sp
-            ON sp1.account_id = latest_sp.account_id AND sp1.updated_at = latest_sp.max_updated
+            ) ranked_sp
+            WHERE rn = 1
         ) ls ON a.account_id = ls.account_id
     """
 
@@ -363,9 +377,10 @@ def get_customer(account_id: str, request: Request) -> CustomerSummary:
 def predict(payload: PredictRequest, request: Request) -> PredictResponse:
     """Score an account using calibrated model + TreeSHAP or deterministic heuristic fallback."""
     cache = request.app.state.cache
+    active_version = str(getattr(request.app.state, "model_version", "heuristic_fallback"))
     payload_json = json.dumps(payload.model_dump(), sort_keys=True)
     digest = hashlib.sha256(payload_json.encode("utf-8")).hexdigest()[:12]
-    cache_key = f"predict:{payload.account_id}:{digest}"
+    cache_key = f"predict:{payload.account_id}:{active_version}:{digest}"
     cached = cache.get(cache_key)
     if cached is not None:
         cached["cached"] = True
@@ -520,27 +535,40 @@ def get_strategies(
     if not db_path.exists():
         return StrategiesResponse(total=0, total_expected_save_value_usd=0.0, strategies=[])
 
-    persisted = list_save_plays(db_path, status=status, limit=limit)
+    persisted = list_save_plays(db_path, status=status, limit=max(limit * 5, 500))
     if persisted:
         acct_rows = query_sqlite(
             db_path,
             """
-            SELECT a.account_id, a.arr_usd, cp.churn_probability, cp.risk_tier
+            SELECT a.account_id, a.arr_usd, lp.churn_probability, lp.risk_tier
             FROM accounts a
-            LEFT JOIN churn_predictions cp ON cp.account_id = a.account_id;
+            LEFT JOIN (
+                SELECT account_id, churn_probability, risk_tier
+                FROM (
+                    SELECT account_id, churn_probability, risk_tier,
+                           ROW_NUMBER() OVER (PARTITION BY account_id ORDER BY created_at DESC, prediction_id DESC) AS rn
+                    FROM churn_predictions
+                ) ranked_cp
+                WHERE rn = 1
+            ) lp ON lp.account_id = a.account_id;
             """,
             read_only=True,
         )
         acct_map = {str(r["account_id"]): r for r in acct_rows}
         items: list[StrategyItem] = []
+        seen_accounts: set[str] = set()
         spent = 0.0
         for row in persisted:
+            acct_id = str(row["account_id"])
+            if acct_id in seen_accounts:
+                continue
             esv = float(row["expected_save_value"])
             if min_esv is not None and esv < min_esv:
                 continue
             cost = float(cfg.intervention_cost_usd)
             if budget_usd is not None and (spent + cost) > budget_usd + 1e-9:
                 continue
+            seen_accounts.add(acct_id)
             spent += cost
             cf_meta = json.loads(row["counterfactual_json"]) if row["counterfactual_json"] else {}
             acct_info = acct_map.get(str(row["account_id"]), {})
@@ -563,6 +591,8 @@ def get_strategies(
                     counterfactual_actions=dict(cf_meta.get("changes", {})),
                 )
             )
+            if len(items) >= limit:
+                break
         total_esv = round(sum(item.expected_save_value_usd for item in items), 2)
         total_cost = round(sum(item.intervention_cost_usd for item in items), 2)
         return StrategiesResponse(
@@ -623,7 +653,7 @@ def get_strategies(
     )
 
 
-@router.post("/strategies/prioritize", response_model=StrategiesResponse)
+@router.post("/strategies/prioritize", response_model=StrategiesResponse, dependencies=[Depends(_require_api_auth)])
 def prioritize_strategies(
     payload: PrioritizeStrategiesRequest,
     request: Request,
@@ -720,7 +750,7 @@ def prioritize_strategies(
     )
 
 
-@router.post("/outreach/dispatch", response_model=OutreachDispatchResponse)
+@router.post("/outreach/dispatch", response_model=OutreachDispatchResponse, dependencies=[Depends(_require_api_auth)])
 def outreach_dispatch(payload: OutreachDispatchRequest, request: Request) -> OutreachDispatchResponse:
     """Dispatch a retention outreach action and log it in SQLite."""
     db_path: Path = request.app.state.db_path
@@ -789,7 +819,7 @@ def model_evaluation(request: Request) -> dict[str, Any]:
     return {"status": "pending_training", "target_roc_auc": ">0.85", "target_f1": ">0.80"}
 
 
-@router.post("/cache/invalidate", response_model=CacheInvalidateResponse)
+@router.post("/cache/invalidate", response_model=CacheInvalidateResponse, dependencies=[Depends(_require_api_auth)])
 def cache_invalidate(
     request: Request,
     payload: CacheInvalidateRequest | None = None,

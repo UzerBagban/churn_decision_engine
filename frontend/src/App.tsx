@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Activity,
   AlertTriangle,
+  ArrowUpDown,
   CheckCircle2,
   DollarSign,
   Play,
@@ -30,11 +31,70 @@ const RISK_BADGE: Record<string, string> = {
   low: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
 };
 
+const SIM_PRESETS: Record<string, { label: string; payload: PredictRequestPayload }> = {
+  healthy: {
+    label: "Healthy Enterprise",
+    payload: {
+      account_id: "sim_healthy",
+      arr_usd: 120000,
+      recency_days: 1,
+      frequency_30d: 26,
+      seat_utilization_pct: 0.88,
+      feature_velocity_7d_vs_30d: 1.15,
+      adoption_breadth_pct: 0.85,
+      support_tickets_30d: 1,
+      avg_ticket_sla_hours: 2.5,
+      onboarding_completion_pct: 1.0,
+      tenure_days: 540,
+      plan_tier: "enterprise",
+      industry: "fintech",
+    },
+  },
+  at_risk: {
+    label: "At-Risk Growth",
+    payload: {
+      account_id: "sim_at_risk",
+      arr_usd: 48000,
+      recency_days: 22,
+      frequency_30d: 8,
+      seat_utilization_pct: 0.35,
+      feature_velocity_7d_vs_30d: 0.6,
+      adoption_breadth_pct: 0.4,
+      support_tickets_30d: 4,
+      avg_ticket_sla_hours: 18,
+      onboarding_completion_pct: 0.65,
+      tenure_days: 210,
+      plan_tier: "growth",
+      industry: "devtools",
+    },
+  },
+  critical: {
+    label: "Critical Onboarding",
+    payload: {
+      account_id: "sim_critical",
+      arr_usd: 36000,
+      recency_days: 48,
+      frequency_30d: 2,
+      seat_utilization_pct: 0.12,
+      feature_velocity_7d_vs_30d: 0.2,
+      adoption_breadth_pct: 0.15,
+      support_tickets_30d: 9,
+      avg_ticket_sla_hours: 42,
+      onboarding_completion_pct: 0.25,
+      tenure_days: 45,
+      plan_tier: "starter",
+      industry: "ecommerce",
+    },
+  },
+};
+
 const fmtCurrency = (val: number | null | undefined) =>
   val == null ? "—" : `$${val.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
 
 const fmtPct = (val: number | null | undefined) =>
   val == null ? "—" : `${(val * 100).toFixed(1)}%`;
+
+type SortKey = "arr_usd" | "latest_churn_probability" | "expected_save_value_usd";
 
 export default function App() {
   const [tab, setTab] = useState<"accounts" | "strategies" | "simulator">("accounts");
@@ -45,27 +105,17 @@ export default function App() {
   const [strategies, setStrategies] = useState<StrategiesResponse | null>(null);
   const [riskFilter, setRiskFilter] = useState("all");
   const [search, setSearch] = useState("");
+  const [sortBy, setSortBy] = useState<SortKey>("latest_churn_probability");
+  const [sortAsc, setSortAsc] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [explanation, setExplanation] = useState<ExplainResponse | null>(null);
   const [explainLoading, setExplainLoading] = useState(false);
   const [dispatchMsg, setDispatchMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const [simInput, setSimInput] = useState<PredictRequestPayload>({
-    account_id: "sim_001",
-    arr_usd: 48000,
-    recency_days: 22,
-    frequency_30d: 8,
-    seat_utilization_pct: 0.35,
-    feature_velocity_7d_vs_30d: 0.6,
-    adoption_breadth_pct: 0.4,
-    support_tickets_30d: 4,
-    avg_ticket_sla_hours: 18,
-    onboarding_completion_pct: 0.65,
-    tenure_days: 210,
-    plan_tier: "growth",
-    industry: "fintech",
-  });
+  const [budgetInput, setBudgetInput] = useState<string>("");
+  const [minEsvInput, setMinEsvInput] = useState<string>("");
+  const [simInput, setSimInput] = useState<PredictRequestPayload>(SIM_PRESETS.at_risk.payload);
   const [simResult, setSimResult] = useState<PredictResponse | null>(null);
 
   useEffect(() => {
@@ -84,8 +134,10 @@ export default function App() {
       .then((res) => {
         setCustomers(res.customers);
         setTotalCustomers(res.total);
-        if (!selectedId && res.customers.length > 0) {
-          setSelectedId(res.customers[0].account_id);
+        const stillExists = res.customers.some((c) => c.account_id === selectedId);
+        if (!stillExists) {
+          setSelectedId(res.customers[0]?.account_id ?? null);
+          if (res.customers.length === 0) setExplanation(null);
         }
       })
       .catch((e: unknown) => setError(String(e)));
@@ -102,12 +154,44 @@ export default function App() {
       .finally(() => setExplainLoading(false));
   }, [selectedId]);
 
+  const sortedCustomers = useMemo(() => {
+    return [...customers].sort((a, b) => {
+      const av = a[sortBy] ?? -1;
+      const bv = b[sortBy] ?? -1;
+      return sortAsc ? av - bv : bv - av;
+    });
+  }, [customers, sortBy, sortAsc]);
+
+  const toggleSort = (key: SortKey) => {
+    if (sortBy === key) {
+      setSortAsc(!sortAsc);
+    } else {
+      setSortBy(key);
+      setSortAsc(false);
+    }
+  };
+
   const handleDispatch = async (accountId: string, playbook: string, channel: string) => {
     try {
       const res = await api.dispatchOutreach(accountId, playbook, channel);
       setDispatchMsg(`Outreach dispatched (${res.status}) for ${res.account_id}`);
       const updated = await api.strategies(50);
       setStrategies(updated);
+    } catch (e: unknown) {
+      setError(String(e));
+    }
+  };
+
+  const handleOptimizeStrategies = async () => {
+    try {
+      const budget = budgetInput.trim() ? Number(budgetInput) : null;
+      const minEsv = minEsvInput.trim() ? Number(minEsvInput) : null;
+      const res = await api.prioritizeStrategies({
+        budget_usd: budget !== null && Number.isFinite(budget) ? budget : null,
+        min_expected_save_value: minEsv !== null && Number.isFinite(minEsv) ? minEsv : null,
+        max_plays: 50,
+      });
+      setStrategies(res);
     } catch (e: unknown) {
       setError(String(e));
     }
@@ -126,9 +210,14 @@ export default function App() {
     (c) => c.risk_tier === "critical" || c.risk_tier === "high",
   ).length;
 
+  const maxAbsShap = useMemo(() => {
+    if (!explanation?.shap_attributions.length) return 1;
+    return Math.max(...explanation.shap_attributions.map((d) => Math.abs(d.shap_value)), 0.01);
+  }, [explanation]);
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
-      <header className="border-b border-slate-800 bg-slate-900/70 backdrop-blur">
+      <header className="border-b border-slate-800 bg-slate-900/75 backdrop-blur">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-6 py-4">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-500/20 text-indigo-400">
@@ -142,7 +231,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-2.5 text-xs">
             <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-800 px-3 py-1">
               <CheckCircle2
                 className={`h-3.5 w-3.5 ${health?.status === "ok" ? "text-emerald-400" : "text-rose-400"}`}
@@ -241,14 +330,20 @@ export default function App() {
                   <thead className="border-b border-slate-800 bg-slate-900 text-xs uppercase text-slate-400">
                     <tr>
                       <th className="px-4 py-3">Account</th>
-                      <th className="px-4 py-3">ARR</th>
-                      <th className="px-4 py-3">Churn Prob</th>
+                      <th className="cursor-pointer px-4 py-3 hover:text-slate-200" onClick={() => toggleSort("arr_usd")}>
+                        <span className="inline-flex items-center gap-1">ARR <ArrowUpDown className="h-3 w-3" /></span>
+                      </th>
+                      <th className="cursor-pointer px-4 py-3 hover:text-slate-200" onClick={() => toggleSort("latest_churn_probability")}>
+                        <span className="inline-flex items-center gap-1">Churn Prob <ArrowUpDown className="h-3 w-3" /></span>
+                      </th>
                       <th className="px-4 py-3">Risk</th>
-                      <th className="px-4 py-3">ESV</th>
+                      <th className="cursor-pointer px-4 py-3 hover:text-slate-200" onClick={() => toggleSort("expected_save_value_usd")}>
+                        <span className="inline-flex items-center gap-1">ESV <ArrowUpDown className="h-3 w-3" /></span>
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/70">
-                    {customers.map((c) => {
+                    {sortedCustomers.map((c) => {
                       const tier = c.risk_tier ?? "low";
                       const active = selectedId === c.account_id;
                       return (
@@ -280,7 +375,7 @@ export default function App() {
                         </tr>
                       );
                     })}
-                    {customers.length === 0 && (
+                    {sortedCustomers.length === 0 && (
                       <tr>
                         <td colSpan={5} className="px-4 py-8 text-center text-slate-500">
                           No accounts match the current filter.
@@ -294,6 +389,9 @@ export default function App() {
 
             <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 lg:col-span-5">
               {explainLoading && <p className="text-sm text-slate-400">Computing TreeSHAP &amp; recourse...</p>}
+              {!explainLoading && !explanation && (
+                <p className="text-sm text-slate-400">Select an account to inspect TreeSHAP drivers and recourse.</p>
+              )}
               {!explainLoading && explanation && (
                 <div className="space-y-5">
                   <div className="flex items-start justify-between">
@@ -316,13 +414,16 @@ export default function App() {
                   </div>
 
                   <div>
-                    <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
-                      Local TreeSHAP Drivers
-                    </h3>
-                    <div className="space-y-2">
+                    <div className="mb-2 flex items-center justify-between text-xs">
+                      <span className="font-semibold uppercase tracking-wider text-slate-400">
+                        TreeSHAP Attribution Waterfall
+                      </span>
+                      <span className="text-slate-500">← Retains | Churn Risk →</span>
+                    </div>
+                    <div className="space-y-2.5">
                       {explanation.shap_attributions.map((d) => {
                         const positive = d.shap_value >= 0;
-                        const width = Math.min(Math.abs(d.shap_value) * 180, 100);
+                        const pctWidth = Math.min((Math.abs(d.shap_value) / maxAbsShap) * 50, 50);
                         return (
                           <div key={d.feature} className="text-xs">
                             <div className="mb-1 flex justify-between text-slate-300">
@@ -334,10 +435,14 @@ export default function App() {
                                 {d.shap_value.toFixed(4)}
                               </span>
                             </div>
-                            <div className="h-1.5 w-full rounded bg-slate-800">
+                            <div className="relative h-2 w-full rounded bg-slate-800">
+                              <div className="absolute top-0 left-1/2 h-2 w-px bg-slate-600" />
                               <div
-                                className={`h-1.5 rounded ${positive ? "bg-rose-500" : "bg-emerald-500"}`}
-                                style={{ width: `${Math.max(width, 6)}%` }}
+                                className={`absolute top-0 h-2 rounded ${positive ? "bg-rose-500" : "bg-emerald-500"}`}
+                                style={{
+                                  width: `${Math.max(pctWidth, 3)}%`,
+                                  left: positive ? "50%" : `${50 - Math.max(pctWidth, 3)}%`,
+                                }}
                               />
                             </div>
                           </div>
@@ -378,17 +483,20 @@ export default function App() {
                             key={idx}
                             className="rounded-lg border border-slate-800 bg-slate-950/50 p-3 text-xs"
                           >
-                            <div className="mb-1 font-medium text-emerald-300">
-                              Option {idx + 1} → Target Prob {fmtPct(cf.churn_probability)}
+                            <div className="mb-1.5 font-medium text-emerald-300">
+                              Option {idx + 1} → Target Churn Prob {fmtPct(cf.churn_probability)}
                             </div>
-                            <ul className="space-y-0.5 text-slate-300">
+                            <div className="flex flex-wrap gap-1.5">
                               {Object.entries(cf.changes).map(([feat, delta]) => (
-                                <li key={feat}>
+                                <span
+                                  key={feat}
+                                  className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-300"
+                                >
                                   <span className="text-slate-400">{feat}:</span>{" "}
-                                  {JSON.stringify(delta)}
-                                </li>
+                                  {delta.from ?? "?"} → <strong className="text-emerald-300">{delta.to ?? "?"}</strong>
+                                </span>
                               ))}
-                            </ul>
+                            </div>
                           </div>
                         ))}
                       </div>
@@ -401,46 +509,107 @@ export default function App() {
         )}
 
         {tab === "strategies" && strategies && (
-          <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/60">
-            <table className="w-full text-left text-sm">
-              <thead className="border-b border-slate-800 bg-slate-900 text-xs uppercase text-slate-400">
-                <tr>
-                  <th className="px-4 py-3">Rank</th>
-                  <th className="px-4 py-3">Account</th>
-                  <th className="px-4 py-3">Playbook</th>
-                  <th className="px-4 py-3">Channel</th>
-                  <th className="px-4 py-3">Expected Save Value</th>
-                  <th className="px-4 py-3">ROI</th>
-                  <th className="px-4 py-3">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/70">
-                {strategies.strategies.map((s) => (
-                  <tr key={`${s.account_id}-${s.priority_rank}`} className="hover:bg-slate-800/40">
-                    <td className="px-4 py-3 font-mono text-slate-400">#{s.priority_rank}</td>
-                    <td className="px-4 py-3 font-medium">{s.account_id}</td>
-                    <td className="px-4 py-3">{s.playbook_name}</td>
-                    <td className="px-4 py-3 text-xs text-slate-400">{s.channel}</td>
-                    <td className="px-4 py-3 font-semibold text-emerald-300">
-                      {fmtCurrency(s.expected_save_value_usd)}
-                    </td>
-                    <td className="px-4 py-3 font-mono">{s.roi_multiple.toFixed(1)}x</td>
-                    <td className="px-4 py-3">
-                      <span className="rounded-full border border-slate-700 bg-slate-800 px-2.5 py-0.5 text-xs">
-                        {s.status}
-                      </span>
-                    </td>
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-xs">
+              <label className="space-y-1">
+                <span className="block text-slate-400">Intervention Budget (USD)</span>
+                <input
+                  type="number"
+                  min={0}
+                  placeholder="e.g. 5000"
+                  value={budgetInput}
+                  onChange={(e) => setBudgetInput(e.target.value)}
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="block text-slate-400">Min Expected Save Value (USD)</span>
+                <input
+                  type="number"
+                  min={0}
+                  placeholder="e.g. 1000"
+                  value={minEsvInput}
+                  onChange={(e) => setMinEsvInput(e.target.value)}
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm"
+                />
+              </label>
+              <button
+                onClick={handleOptimizeStrategies}
+                className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white hover:bg-indigo-500"
+              >
+                Optimize Queue
+              </button>
+              <span className="ml-auto text-slate-400">
+                Total Cost: <strong>{fmtCurrency(strategies.total_intervention_cost_usd)}</strong> ·
+                Total ESV: <strong className="text-emerald-300">{fmtCurrency(strategies.total_expected_save_value_usd)}</strong>
+              </span>
+            </div>
+
+            <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/60">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-slate-800 bg-slate-900 text-xs uppercase text-slate-400">
+                  <tr>
+                    <th className="px-4 py-3">Rank</th>
+                    <th className="px-4 py-3">Account</th>
+                    <th className="px-4 py-3">Playbook</th>
+                    <th className="px-4 py-3">Expected Save Value</th>
+                    <th className="px-4 py-3">ROI</th>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3">Action</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-slate-800/70">
+                  {strategies.strategies.map((s) => (
+                    <tr key={`${s.account_id}-${s.priority_rank}`} className="hover:bg-slate-800/40">
+                      <td className="px-4 py-3 font-mono text-slate-400">#{s.priority_rank}</td>
+                      <td className="px-4 py-3 font-medium">{s.account_id}</td>
+                      <td className="px-4 py-3">
+                        <div>{s.playbook_name}</div>
+                        <div className="text-xs text-slate-400">{s.channel}</div>
+                      </td>
+                      <td className="px-4 py-3 font-semibold text-emerald-300">
+                        {fmtCurrency(s.expected_save_value_usd)}
+                      </td>
+                      <td className="px-4 py-3 font-mono">{s.roi_multiple.toFixed(1)}x</td>
+                      <td className="px-4 py-3">
+                        <span className="rounded-full border border-slate-700 bg-slate-800 px-2.5 py-0.5 text-xs">
+                          {s.status}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3">
+                        <button
+                          onClick={() => handleDispatch(s.account_id, s.playbook_name, s.channel)}
+                          className="rounded border border-indigo-500/40 bg-indigo-500/10 px-2.5 py-1 text-xs text-indigo-300 hover:bg-indigo-500/20"
+                        >
+                          Dispatch
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
 
         {tab === "simulator" && (
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
             <div className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/60 p-5">
-              <h2 className="text-base font-semibold">Live Churn &amp; Save-Value Simulator</h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-base font-semibold">Live Churn &amp; Save-Value Simulator</h2>
+                <div className="flex flex-wrap gap-1.5">
+                  {Object.entries(SIM_PRESETS).map(([k, preset]) => (
+                    <button
+                      key={k}
+                      onClick={() => setSimInput(preset.payload)}
+                      className="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs text-slate-300 hover:border-indigo-500"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div className="grid grid-cols-2 gap-3 text-sm">
                 {(
                   [
@@ -460,9 +629,10 @@ export default function App() {
                       type="number"
                       step="any"
                       value={simInput[field]}
-                      onChange={(e) =>
-                        setSimInput({ ...simInput, [field]: Number(e.target.value) })
-                      }
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        setSimInput({ ...simInput, [field]: Number.isFinite(val) ? val : 0 });
+                      }}
                       className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm"
                     />
                   </label>
@@ -480,7 +650,7 @@ export default function App() {
             <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
               {!simResult ? (
                 <p className="text-sm text-slate-400">
-                  Adjust behavioral levers and click &ldquo;Run Live Prediction&rdquo; to score via{" "}
+                  Choose a preset or adjust behavioral levers and click &ldquo;Run Live Prediction&rdquo; to score via{" "}
                   <code>/api/predict</code>.
                 </p>
               ) : (
@@ -503,6 +673,24 @@ export default function App() {
                     Playbook: <strong>{simResult.recommended_playbook}</strong> ({simResult.channel}) ·
                     Model: {simResult.model_version}
                   </div>
+                  {simResult.top_shap_drivers.length > 0 && (
+                    <div className="space-y-1.5 border-t border-slate-800 pt-3">
+                      <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                        Top TreeSHAP Drivers
+                      </div>
+                      {simResult.top_shap_drivers.map((d) => (
+                        <div key={d.feature} className="flex justify-between text-xs">
+                          <span className="text-slate-300">
+                            {d.feature} ({String(d.value)})
+                          </span>
+                          <span className={d.shap_value >= 0 ? "text-rose-300" : "text-emerald-300"}>
+                            {d.shap_value >= 0 ? "+" : ""}
+                            {d.shap_value.toFixed(4)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

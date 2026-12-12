@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -66,19 +67,30 @@ class ModelMetadata:
         )
 
 
+def _sha256_file(path: Path) -> str:
+    """Compute SHA-256 hex digest of a file."""
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def save_model_artifact(
     model: Any,
     model_dir: Path,
     name: str,
     metadata: ModelMetadata | dict[str, Any] | None = None,
 ) -> Path:
-    """Persist a model artifact with joblib and optional JSON metadata."""
+    """Persist a model artifact with joblib and optional JSON metadata + SHA-256 digest."""
     model_dir = Path(model_dir)
     model_dir.mkdir(parents=True, exist_ok=True)
     artifact_path = model_dir / f"{name}.joblib"
     joblib.dump(model, artifact_path)
+    digest = _sha256_file(artifact_path)
     if metadata is not None:
         meta_dict = metadata.to_dict() if isinstance(metadata, ModelMetadata) else dict(metadata)
+        meta_dict["artifact_sha256"] = digest
         (model_dir / f"{name}.meta.json").write_text(
             json.dumps(meta_dict, indent=2), encoding="utf-8"
         )
@@ -86,10 +98,17 @@ def save_model_artifact(
 
 
 def load_model_artifact(model_dir: Path, name: str) -> Any:
-    """Load a persisted model artifact."""
-    artifact_path = Path(model_dir) / f"{name}.joblib"
+    """Load a persisted model artifact after verifying SHA-256 integrity if recorded."""
+    model_dir = Path(model_dir)
+    artifact_path = model_dir / f"{name}.joblib"
     if not artifact_path.exists():
         raise FileNotFoundError(f"Model artifact not found: {artifact_path}")
+    meta_path = model_dir / f"{name}.meta.json"
+    if meta_path.exists():
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        expected_sha = meta.get("artifact_sha256")
+        if expected_sha and _sha256_file(artifact_path) != expected_sha:
+            raise ValueError(f"Artifact integrity check failed for {artifact_path}")
     return joblib.load(artifact_path)
 
 
