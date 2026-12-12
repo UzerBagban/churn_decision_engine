@@ -11,15 +11,20 @@ from sklearn.metrics import f1_score, roc_auc_score
 
 from src.data import (
     CANONICAL_TABLES,
+    RAVENSTACK_URLS,
     AccountRecord,
+    ChurnEventRecord,
     ChurnLabelRecord,
+    SubscriptionRecord,
     SupportTicketRecord,
     UsageEventRecord,
     execute_write,
+    fetch_ravenstack_dataset,
     generate_synthetic_accounts,
     generate_synthetic_dataset,
     get_sqlite_connection,
     get_table_counts,
+    ingest_ravenstack_to_sqlite,
     init_sqlite_schema,
     load_accounts,
     load_churn_labels,
@@ -265,11 +270,152 @@ def test_infra_migrations_present_and_well_formed() -> None:
 
     alembic_rev = Path("infra/postgres/alembic/versions/0001_init_oltp.py").read_text(encoding="utf-8")
     assert "def upgrade()" in alembic_rev and "def downgrade()" in alembic_rev
+    assert "subscriptions" in alembic_rev and "churn_events" in alembic_rev
 
     ch_raw = Path("infra/clickhouse/migrations/001_raw_events.sql").read_text(encoding="utf-8")
-    assert "raw_usage_events" in ch_raw and "MergeTree()" in ch_raw
+    assert "raw_usage_events" in ch_raw and "raw_churn_events" in ch_raw and "MergeTree()" in ch_raw
 
     ch_mv = Path("infra/clickhouse/migrations/002_rfm_velocity_mv.sql").read_text(encoding="utf-8")
     assert "AggregatingMergeTree()" in ch_mv
     assert "SummingMergeTree()" in ch_mv
     assert "account_daily_features_mv" in ch_mv
+
+
+class _MockScraplingResponse:
+    def __init__(self, body: bytes, status: int = 200) -> None:
+        self.body = body
+        self.status = status
+        self.text = body.decode("utf-8")
+
+
+def _sample_ravenstack_csv_map() -> dict[str, bytes]:
+    return {
+        RAVENSTACK_URLS["accounts"]: (
+            b"account_id,account_name,industry,country,signup_date,referral_source,plan_tier,seats,is_trial,churn_flag\n"
+            b"A-001,Acme EdTech,EdTech,US,2024-01-10,partner,Basic,10,False,False\n"
+            b"A-002,Beta FinTech,FinTech,IN,2024-02-05,organic,Pro,25,False,True\n"
+            b"A-003,Gamma DevTools,DevTools,DE,2024-03-01,ads,Enterprise,50,True,False\n"
+        ),
+        RAVENSTACK_URLS["subscriptions"]: (
+            b"subscription_id,account_id,start_date,end_date,plan_tier,seats,mrr_amount,arr_amount,is_trial,upgrade_flag,downgrade_flag,churn_flag,billing_frequency,auto_renew_flag\n"
+            b"S-101,A-001,2024-01-10,,Basic,10,500,6000,False,False,False,False,monthly,True\n"
+            b"S-102,A-001,2024-04-01,,Pro,15,1000,12000,False,True,False,False,annual,True\n"
+            b"S-201,A-002,2024-02-05,2024-11-15,Pro,25,1500,18000,False,False,False,True,monthly,False\n"
+            b"S-301,A-003,2024-03-01,,Enterprise,50,0,0,True,False,False,False,annual,True\n"
+        ),
+        RAVENSTACK_URLS["feature_usage"]: (
+            b"usage_id,subscription_id,usage_date,feature_name,usage_count,usage_duration_secs,error_count,is_beta_feature\n"
+            b"U-1,S-101,2024-06-01,feature_1,8,420,0,False\n"
+            b"U-1,S-102,2024-06-02,feature_2,12,900,1,True\n"
+            b"U-2,S-201,2024-07-10,feature_5,4,150,2,False\n"
+            b"U-3,S-301,2024-08-15,feature_9,20,1800,0,False\n"
+        ),
+        RAVENSTACK_URLS["support_tickets"]: (
+            b"ticket_id,account_id,submitted_at,closed_at,resolution_time_hours,priority,first_response_time_minutes,satisfaction_score,escalation_flag\n"
+            b"T-1,A-001,2024-06-15,2024-06-15 06:00:00,6.0,low,25,5.0,False\n"
+            b"T-2,A-002,2024-09-20,2024-09-22 12:00:00,60.0,urgent,140,,True\n"
+        ),
+        RAVENSTACK_URLS["churn_events"]: (
+            b"churn_event_id,account_id,churn_date,reason_code,refund_amount_usd,preceding_upgrade_flag,preceding_downgrade_flag,is_reactivation,feedback_text\n"
+            b"C-1,A-002,2024-11-15,support,125.5,False,True,False,Too many unresolved tickets\n"
+        ),
+    }
+
+
+def test_scrapling_fetch_normalization_and_schemas() -> None:
+    payloads = _sample_ravenstack_csv_map()
+
+    class _SimpleFetcher:
+        """Minimal fetcher without impersonate arg to verify signature fallback."""
+
+        def __init__(self) -> None:
+            self.called_urls: list[str] = []
+
+        def get(self, url: str, timeout: int = 30) -> _MockScraplingResponse:
+            self.called_urls.append(url)
+            return _MockScraplingResponse(payloads[url])
+
+    fetcher = _SimpleFetcher()
+    dataset = fetch_ravenstack_dataset(fetcher=fetcher)
+
+    assert len(fetcher.called_urls) == 5
+    assert len(dataset.accounts) == 3
+    assert len(dataset.subscriptions) == 4
+    assert len(dataset.usage_events) == 4
+    assert dataset.usage_events["event_id"].nunique() == 4
+    assert len(dataset.support_tickets) == 2
+    assert len(dataset.churn_events) == 1
+    assert not dataset.churn_labels.empty
+
+    # Verify subscription -> account join and account ARR enrichment
+    acct1 = dataset.accounts.set_index("account_id").loc["A-001"]
+    assert acct1["plan_tier"] == "growth" or acct1["plan_tier"] == "starter"
+    assert acct1["arr_usd"] == 18000.0
+    assert acct1["mrr_usd"] == 1500.0
+    assert acct1["billing_frequency"] == "annual"
+    assert acct1["status"] == "active"
+
+    acct2 = dataset.accounts.set_index("account_id").loc["A-002"]
+    assert acct2["status"] == "churned"
+    assert acct2["arr_usd"] == 18000.0
+
+    # Verify Pydantic v2 contracts across all RavenStack tables
+    for row in dataset.accounts.to_dict(orient="records"):
+        AccountRecord(**row)
+    for row in dataset.subscriptions.to_dict(orient="records"):
+        SubscriptionRecord(**row)
+    for row in dataset.usage_events.to_dict(orient="records"):
+        UsageEventRecord(**row)
+    for row in dataset.support_tickets.to_dict(orient="records"):
+        if pd.isna(row["satisfaction_score"]):
+            row["satisfaction_score"] = None
+        SupportTicketRecord(**row)
+    for row in dataset.churn_events.to_dict(orient="records"):
+        ChurnEventRecord(**row)
+    for row in dataset.churn_labels.to_dict(orient="records"):
+        if pd.isna(row["cancellation_date"]):
+            row["cancellation_date"] = None
+        if pd.isna(row["churn_reason"]):
+            row["churn_reason"] = None
+        ChurnLabelRecord(**row)
+
+
+def test_scrapling_ingest_idempotent_and_fk_integrity(tmp_path: Path) -> None:
+    payloads = _sample_ravenstack_csv_map()
+
+    class _ChromeFetcher:
+        def __init__(self) -> None:
+            self.impersonate_values: list[str | None] = []
+
+        def get(self, url: str, timeout: int = 30, impersonate: str | None = None) -> _MockScraplingResponse:
+            self.impersonate_values.append(impersonate)
+            return _MockScraplingResponse(payloads[url])
+
+    db_file = tmp_path / "ravenstack.db"
+    fetcher = _ChromeFetcher()
+    counts_1 = ingest_ravenstack_to_sqlite(db_file, fetcher=fetcher)
+    counts_2 = ingest_ravenstack_to_sqlite(db_file, fetcher=fetcher)
+
+    assert fetcher.impersonate_values == ["chrome"] * 10
+    assert counts_1 == counts_2
+    assert counts_1["accounts"] == 3
+    assert counts_1["subscriptions"] == 4
+    assert counts_1["usage_events"] == 4
+    assert counts_1["support_tickets"] == 2
+    assert counts_1["churn_events"] == 1
+    assert counts_1["churn_labels"] > 0
+    assert counts_1["audit_logs"] == 1
+
+    conn = get_sqlite_connection(db_file, read_only=True)
+    try:
+        fk_violations = conn.execute("PRAGMA foreign_key_check;").fetchall()
+        assert fk_violations == []
+    finally:
+        conn.close()
+
+    # Verify synthetic seeder remains compatible on the same schema
+    synth_counts = seed_sqlite_database(db_file, n_accounts=15, n_days=95, seed=7)
+    assert synth_counts["accounts"] == 15
+    assert synth_counts["subscriptions"] == 0
+    assert synth_counts["churn_events"] == 0
+

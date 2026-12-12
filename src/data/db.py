@@ -9,8 +9,10 @@ import pandas as pd
 
 CANONICAL_TABLES: tuple[str, ...] = (
     "accounts",
+    "subscriptions",
     "usage_events",
     "support_tickets",
+    "churn_events",
     "churn_labels",
     "churn_predictions",
     "save_plays",
@@ -23,45 +25,100 @@ CREATE TABLE IF NOT EXISTS accounts (
     account_id          TEXT PRIMARY KEY,
     company_name        TEXT NOT NULL,
     industry            TEXT NOT NULL,
+    country             TEXT NOT NULL DEFAULT 'US',
+    signup_date         TEXT NOT NULL DEFAULT '',
+    referral_source     TEXT NOT NULL DEFAULT 'organic',
     plan_tier           TEXT NOT NULL,
+    mrr_usd             REAL NOT NULL DEFAULT 0.0,
     arr_usd             REAL NOT NULL,
     seats_purchased     INTEGER NOT NULL,
+    is_trial            INTEGER NOT NULL DEFAULT 0,
+    billing_frequency   TEXT NOT NULL DEFAULT 'annual',
+    auto_renew_flag     INTEGER NOT NULL DEFAULT 1,
+    churn_flag          INTEGER NOT NULL DEFAULT 0,
     tenure_days         INTEGER NOT NULL,
     created_at          TEXT NOT NULL,
     status              TEXT NOT NULL DEFAULT 'active'
 );
 
+CREATE TABLE IF NOT EXISTS subscriptions (
+    subscription_id     TEXT PRIMARY KEY,
+    account_id          TEXT NOT NULL,
+    start_date          TEXT NOT NULL,
+    end_date            TEXT,
+    plan_tier           TEXT NOT NULL,
+    seats               INTEGER NOT NULL,
+    mrr_amount          REAL NOT NULL,
+    arr_amount          REAL NOT NULL,
+    is_trial            INTEGER NOT NULL DEFAULT 0,
+    upgrade_flag        INTEGER NOT NULL DEFAULT 0,
+    downgrade_flag      INTEGER NOT NULL DEFAULT 0,
+    churn_flag          INTEGER NOT NULL DEFAULT 0,
+    billing_frequency   TEXT NOT NULL DEFAULT 'monthly',
+    auto_renew_flag     INTEGER NOT NULL DEFAULT 1,
+    FOREIGN KEY (account_id) REFERENCES accounts(account_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_subscriptions_account_start
+    ON subscriptions(account_id, start_date);
+
 CREATE TABLE IF NOT EXISTS usage_events (
     event_id                    TEXT PRIMARY KEY,
     account_id                  TEXT NOT NULL,
+    subscription_id             TEXT,
     feature_name                TEXT NOT NULL,
     event_time                  TEXT NOT NULL,
     event_date                  TEXT NOT NULL,
     session_id                  TEXT NOT NULL,
+    usage_count                 INTEGER NOT NULL DEFAULT 1,
+    usage_duration_secs         INTEGER NOT NULL DEFAULT 0,
+    error_count                 INTEGER NOT NULL DEFAULT 0,
+    is_beta_feature             INTEGER NOT NULL DEFAULT 0,
     active_seats                INTEGER NOT NULL DEFAULT 1,
     api_calls                   INTEGER NOT NULL DEFAULT 1,
     login_count                 INTEGER NOT NULL DEFAULT 1,
     onboarding_completion_pct   REAL NOT NULL DEFAULT 0.0,
-    FOREIGN KEY (account_id) REFERENCES accounts(account_id)
+    FOREIGN KEY (account_id) REFERENCES accounts(account_id),
+    FOREIGN KEY (subscription_id) REFERENCES subscriptions(subscription_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_usage_events_account_time
     ON usage_events(account_id, event_time);
 
 CREATE TABLE IF NOT EXISTS support_tickets (
-    ticket_id           TEXT PRIMARY KEY,
-    account_id          TEXT NOT NULL,
-    created_at          TEXT NOT NULL,
-    resolved_at         TEXT,
-    severity            TEXT NOT NULL,
-    sla_hours           REAL NOT NULL,
-    escalated           INTEGER NOT NULL DEFAULT 0,
-    status              TEXT NOT NULL DEFAULT 'resolved',
+    ticket_id                   TEXT PRIMARY KEY,
+    account_id                  TEXT NOT NULL,
+    created_at                  TEXT NOT NULL,
+    resolved_at                 TEXT,
+    priority                    TEXT NOT NULL DEFAULT 'medium',
+    severity                    TEXT NOT NULL,
+    sla_hours                   REAL NOT NULL,
+    first_response_time_minutes REAL NOT NULL DEFAULT 0.0,
+    satisfaction_score          REAL,
+    escalation_flag             INTEGER NOT NULL DEFAULT 0,
+    escalated                   INTEGER NOT NULL DEFAULT 0,
+    status                      TEXT NOT NULL DEFAULT 'resolved',
     FOREIGN KEY (account_id) REFERENCES accounts(account_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_support_tickets_account_time
     ON support_tickets(account_id, created_at);
+
+CREATE TABLE IF NOT EXISTS churn_events (
+    churn_event_id          TEXT PRIMARY KEY,
+    account_id              TEXT NOT NULL,
+    churn_date              TEXT NOT NULL,
+    reason_code             TEXT NOT NULL,
+    refund_amount_usd       REAL NOT NULL DEFAULT 0.0,
+    preceding_upgrade_flag  INTEGER NOT NULL DEFAULT 0,
+    preceding_downgrade_flag INTEGER NOT NULL DEFAULT 0,
+    is_reactivation         INTEGER NOT NULL DEFAULT 0,
+    feedback_text           TEXT,
+    FOREIGN KEY (account_id) REFERENCES accounts(account_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_churn_events_account_date
+    ON churn_events(account_id, churn_date);
 
 CREATE TABLE IF NOT EXISTS churn_labels (
     label_id            TEXT PRIMARY KEY,
@@ -162,8 +219,12 @@ def get_sqlite_connection(db_path: Path | str, read_only: bool = False) -> sqlit
 
 def init_sqlite_schema(db_path: Path | str) -> None:
     """Create canonical OLTP and telemetry tables in SQLite."""
-    with get_sqlite_connection(db_path, read_only=False) as conn:
-        conn.executescript(SQLITE_DDL)
+    conn = get_sqlite_connection(db_path, read_only=False)
+    try:
+        with conn:
+            conn.executescript(SQLITE_DDL)
+    finally:
+        conn.close()
 
 
 def query_sqlite(

@@ -32,8 +32,10 @@ def downgrade() -> None:
         "save_plays",
         "churn_predictions",
         "churn_labels",
+        "churn_events",
         "support_tickets",
         "usage_events",
+        "subscriptions",
         "accounts",
     ):
         op.execute(f"DROP TABLE IF EXISTS {table} CASCADE;")

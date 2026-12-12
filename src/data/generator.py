@@ -401,8 +401,10 @@ def seed_sqlite_database(
                 "save_plays",
                 "churn_predictions",
                 "churn_labels",
+                "churn_events",
                 "support_tickets",
                 "usage_events",
+                "subscriptions",
                 "accounts",
                 "audit_logs",
             ):
