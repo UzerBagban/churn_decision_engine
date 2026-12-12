@@ -345,8 +345,10 @@ def train_churn_model(
     y_test = test_df[target_col].to_numpy(dtype=int)
 
     best_params: dict[str, Any] = {}
+    unique_train_dates = pd.to_datetime(train_df[date_col], utc=True).nunique()
+    cv_min_train = 1 if unique_train_dates == 3 else max(1, min(2, unique_train_dates - 1))
+
     if model_type == "xgboost":
-        unique_train_dates = pd.to_datetime(train_df[date_col], utc=True).nunique()
         if n_hpo_trials > 0 and unique_train_dates >= 3:
             hpo_res = optimize_xgb_hyperparameters(
                 train_df,
@@ -355,7 +357,7 @@ def train_churn_model(
                 date_col=date_col,
                 n_trials=n_hpo_trials,
                 n_splits=min(3, unique_train_dates - 1),
-                min_train_periods=max(1, min(2, unique_train_dates - 1)),
+                min_train_periods=cv_min_train,
                 metric=hpo_metric,
                 use_smote=use_smote,
                 random_state=random_state,
@@ -373,12 +375,48 @@ def train_churn_model(
             **best_params,
         )
     elif model_type == "logistic_regression":
-        best_params = {"max_iter": 1000, "class_weight": "balanced"}
+        best_c = 1.0
+        if n_hpo_trials > 0 and unique_train_dates >= 3:
+            splits = walk_forward_splits(
+                train_df,
+                date_col=date_col,
+                n_splits=min(3, unique_train_dates - 1),
+                min_train_periods=cv_min_train,
+            )
+            best_cv = -1.0
+            for candidate_c in (0.005, 0.01, 0.05, 0.1, 0.5, 1.0, 5.0):
+                scores: list[float] = []
+                for tr_idx, va_idx in splits:
+                    y_tr_fold = train_df.loc[tr_idx, target_col].to_numpy(dtype=int)
+                    y_va_fold = train_df.loc[va_idx, target_col].to_numpy(dtype=int)
+                    if len(np.unique(y_tr_fold)) < 2 or len(np.unique(y_va_fold)) < 2:
+                        continue
+                    fold_pipe = build_logreg_baseline(
+                        max_iter=1000,
+                        class_weight="balanced",
+                        numeric_features=numeric_cols,
+                        categorical_features=categorical_cols,
+                        c=candidate_c,
+                    )
+                    fold_pipe.fit(train_df.loc[tr_idx, feature_cols], y_tr_fold)
+                    va_probs = fold_pipe.predict_proba(train_df.loc[va_idx, feature_cols])[:, 1]
+                    scores.append(
+                        float(average_precision_score(y_va_fold, va_probs))
+                        if hpo_metric == "pr_auc"
+                        else float(roc_auc_score(y_va_fold, va_probs))
+                    )
+                mean_score = float(np.mean(scores)) if scores else 0.0
+                if mean_score > best_cv:
+                    best_cv = mean_score
+                    best_c = candidate_c
+
+        best_params = {"C": best_c, "max_iter": 1000, "class_weight": "balanced"}
         pipeline = build_logreg_baseline(
             max_iter=1000,
             class_weight="balanced",
             numeric_features=numeric_cols,
             categorical_features=categorical_cols,
+            c=best_c,
         )
     else:
         raise ValueError(f"Unsupported model_type: {model_type}")

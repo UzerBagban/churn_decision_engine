@@ -217,12 +217,48 @@ def get_sqlite_connection(db_path: Path | str, read_only: bool = False) -> sqlit
     return conn
 
 
+_ADDITIVE_SQLITE_MIGRATIONS: dict[str, tuple[tuple[str, str], ...]] = {
+    "accounts": (
+        ("country", "TEXT NOT NULL DEFAULT 'US'"),
+        ("signup_date", "TEXT NOT NULL DEFAULT ''"),
+        ("referral_source", "TEXT NOT NULL DEFAULT 'organic'"),
+        ("mrr_usd", "REAL NOT NULL DEFAULT 0.0"),
+        ("is_trial", "INTEGER NOT NULL DEFAULT 0"),
+        ("billing_frequency", "TEXT NOT NULL DEFAULT 'annual'"),
+        ("auto_renew_flag", "INTEGER NOT NULL DEFAULT 1"),
+        ("churn_flag", "INTEGER NOT NULL DEFAULT 0"),
+    ),
+    "usage_events": (
+        ("subscription_id", "TEXT"),
+        ("event_date", "TEXT NOT NULL DEFAULT ''"),
+        ("usage_count", "INTEGER NOT NULL DEFAULT 1"),
+        ("usage_duration_secs", "INTEGER NOT NULL DEFAULT 0"),
+        ("error_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("is_beta_feature", "INTEGER NOT NULL DEFAULT 0"),
+    ),
+    "support_tickets": (
+        ("priority", "TEXT NOT NULL DEFAULT 'medium'"),
+        ("first_response_time_minutes", "REAL NOT NULL DEFAULT 0.0"),
+        ("satisfaction_score", "REAL"),
+        ("escalation_flag", "INTEGER NOT NULL DEFAULT 0"),
+    ),
+}
+
+
 def init_sqlite_schema(db_path: Path | str) -> None:
-    """Create canonical OLTP and telemetry tables in SQLite."""
+    """Create canonical OLTP and telemetry tables in SQLite and apply additive column migrations."""
     conn = get_sqlite_connection(db_path, read_only=False)
     try:
         with conn:
             conn.executescript(SQLITE_DDL)
+            for table, column_defs in _ADDITIVE_SQLITE_MIGRATIONS.items():
+                existing = {
+                    row["name"]
+                    for row in conn.execute(f"PRAGMA table_info({table});").fetchall()
+                }
+                for col_name, col_ddl in column_defs:
+                    if col_name not in existing:
+                        conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_ddl};")
     finally:
         conn.close()
 

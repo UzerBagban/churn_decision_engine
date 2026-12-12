@@ -1,0 +1,99 @@
+{
+  "model_name": "xgb_churn_v1",
+  "model_type": "xgboost",
+  "version": "1.0.0",
+  "selected_model": "xgb_churn_v1",
+  "roc_auc": 0.552439,
+  "pr_auc": 0.556734,
+  "f1": 0.456522,
+  "brier_score": 0.286626,
+  "threshold": 0.25,
+  "feature_names": [
+    "recency_days",
+    "frequency_30d",
+    "monetary_arr_usd",
+    "seat_utilization_pct",
+    "feature_velocity_7d_vs_30d",
+    "adoption_breadth_pct",
+    "support_tickets_30d",
+    "avg_ticket_sla_hours",
+    "onboarding_completion_pct",
+    "tenure_days",
+    "plan_tier",
+    "industry"
+  ],
+  "created_at": "2026-12-12T19:51:47.634491+00:00",
+  "stored_metadata_metrics": {
+    "roc_auc": 0.552439,
+    "pr_auc": 0.556734,
+    "f1": 0.456522,
+    "brier_score": 0.286626,
+    "threshold": 0.25
+  },
+  "dataset_counts": {
+    "accounts": 500,
+    "subscriptions": 5000,
+    "usage_events": 25000,
+    "support_tickets": 2000,
+    "churn_events": 600,
+    "churn_labels": 1124,
+    "churn_predictions": 500,
+    "save_plays": 500,
+    "outreach_logs": 0,
+    "audit_logs": 2
+  },
+  "data_source": "scrapling_ravenstack",
+  "holdout_evaluation": {
+    "roc_auc": 0.552439,
+    "pr_auc": 0.556734,
+    "f1": 0.456522,
+    "precision": 0.477273,
+    "recall": 0.4375,
+    "brier_score": 0.286626,
+    "threshold": 0.25,
+    "ece": 0.218523,
+    "n_panel_rows": 1124,
+    "n_test_rows": 213
+  },
+  "model_comparison": {
+    "xgboost": {
+      "model_name": "xgb_churn_v1",
+      "roc_auc": 0.552439,
+      "pr_auc": 0.556734,
+      "f1": 0.456522,
+      "precision": 0.477273,
+      "recall": 0.4375,
+      "brier_score": 0.286626,
+      "threshold": 0.25,
+      "ece": 0.218523,
+      "best_params": {
+        "n_estimators": 100,
+        "max_depth": 5,
+        "learning_rate": 0.10951684534643123,
+        "subsample": 0.8896737613037562,
+        "colsample_bytree": 0.8800977931378202,
+        "eval_metric": "aucpr",
+        "random_state": 42,
+        "min_child_weight": 1,
+        "reg_lambda": 0.11298652875809907,
+        "gamma": 0.02908328325932502
+      }
+    },
+    "logistic_regression": {
+      "model_name": "logreg_baseline_v1",
+      "roc_auc": 0.589298,
+      "pr_auc": 0.511759,
+      "f1": 0.621359,
+      "precision": 0.450704,
+      "recall": 1.0,
+      "brier_score": 0.255437,
+      "threshold": 0.05,
+      "ece": 0.106645,
+      "best_params": {
+        "C": 0.01,
+        "max_iter": 1000,
+        "class_weight": "balanced"
+      }
+    }
+  }
+}

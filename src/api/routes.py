@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -806,10 +807,15 @@ def model_evaluation(request: Request) -> dict[str, Any]:
             "extra": metadata.get("extra", {}),
         }
 
-    report_candidates = [
-        Path("docs/models/model_evaluation_report.json"),
-        Path(__file__).resolve().parents[2] / "docs" / "models" / "model_evaluation_report.json",
-    ]
+    report_candidates = [Path(cfg.model_dir) / "model_evaluation_report.json"]
+    default_model_dir = Path(os.getenv("MODEL_DIR", "./models")).resolve()
+    if Path(cfg.model_dir).resolve() == default_model_dir:
+        report_candidates.extend(
+            [
+                Path("docs/models/model_evaluation_report.json"),
+                Path(__file__).resolve().parents[2] / "docs" / "models" / "model_evaluation_report.json",
+            ]
+        )
     for report_path in report_candidates:
         if report_path.exists():
             report_data = json.loads(report_path.read_text(encoding="utf-8"))

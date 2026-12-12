@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 from fastapi.testclient import TestClient
+import pandas as pd
+import pytest
 
 from src.api.app import create_app
 from src.config import AppConfig, get_config
 from src.data.db import get_sqlite_connection, get_table_counts
 from src.data.generator import seed_sqlite_database
+from src.data.scraper import RAVENSTACK_URLS
 from src.explainability.counterfactuals import IMMUTABLE_FEATURES
 from src.explainability.shap_explainer import ShapChurnExplainer
 from src.features.rfm_velocity import CANONICAL_FEATURES
@@ -293,3 +297,168 @@ def test_e2e_cli_seed_train_score_evaluate_workflow(tmp_path: Path) -> None:
     assert counts["save_plays"] > 0
 
     assert cli_main(["--evaluate", "--db-path", str(db_path), "--model-dir", str(model_dir)]) == 0
+
+
+def _build_offline_ravenstack_csv_map() -> dict[str, bytes]:
+    """Build deterministic multi-anchor RavenStack CSV payloads for offline CI testing."""
+    acct_rows = [
+        "account_id,account_name,industry,country,signup_date,referral_source,plan_tier,seats,is_trial,churn_flag"
+    ]
+    sub_rows = [
+        "subscription_id,account_id,start_date,end_date,plan_tier,seats,mrr_amount,arr_amount,is_trial,upgrade_flag,downgrade_flag,churn_flag,billing_frequency,auto_renew_flag"
+    ]
+    usage_rows = [
+        "usage_id,subscription_id,usage_date,feature_name,usage_count,usage_duration_secs,error_count,is_beta_feature"
+    ]
+    ticket_rows = [
+        "ticket_id,account_id,submitted_at,closed_at,resolution_time_hours,priority,first_response_time_minutes,satisfaction_score,escalation_flag"
+    ]
+    churn_rows = [
+        "churn_event_id,account_id,churn_date,reason_code,refund_amount_usd,preceding_upgrade_flag,preceding_downgrade_flag,is_reactivation,feedback_text"
+    ]
+
+    tiers = ("Basic", "Pro", "Enterprise")
+    industries = ("FinTech", "EdTech", "DevTools")
+    usage_seq = 0
+    ticket_seq = 0
+    churn_seq = 0
+
+    for idx in range(24):
+        acct_id = f"RS-{idx + 1:03d}"
+        sub_id = f"SUB-{idx + 1:03d}"
+        tier = tiers[idx % 3]
+        industry = industries[idx % 3]
+        seats = 10 * ((idx % 3) + 1)
+        mrr = 500 * ((idx % 3) + 1)
+        arr = mrr * 12
+
+        if idx < 5:
+            churn_date = f"2024-10-{10 + idx * 3:02d}"
+            is_churned = True
+        elif idx < 10:
+            churn_date = f"2024-11-{10 + (idx - 5) * 5:02d}"
+            is_churned = True
+        else:
+            churn_date = ""
+            is_churned = False
+
+        acct_rows.append(
+            f"{acct_id},Raven Co {idx + 1},{industry},US,2024-02-{(idx % 20) + 1:02d},organic,{tier},{seats},False,{is_churned}"
+        )
+        sub_rows.append(
+            f"{sub_id},{acct_id},2024-02-01,{churn_date},{tier},{seats},{mrr},{arr},False,False,{is_churned},{is_churned},annual,{not is_churned}"
+        )
+
+        for month_day in ("2024-06-15", "2024-07-15", "2024-08-10", "2024-09-01", "2024-09-25", "2024-10-10", "2024-12-31"):
+            if churn_date and month_day > churn_date:
+                continue
+            usage_seq += 1
+            count = 3 if is_churned else 14
+            usage_rows.append(
+                f"U-{usage_seq},{sub_id},{month_day},feature_{(idx % 5) + 1},{count},{count * 45},{1 if is_churned else 0},False"
+            )
+
+        if idx % 2 == 0:
+            ticket_seq += 1
+            prio = "urgent" if is_churned else "low"
+            sla = 36.0 if is_churned else 4.0
+            ticket_rows.append(
+                f"T-{ticket_seq},{acct_id},2024-08-12,2024-08-13 12:00:00,{sla},{prio},60,3.0,{is_churned}"
+            )
+
+        if is_churned:
+            churn_seq += 1
+            churn_rows.append(
+                f"C-{churn_seq},{acct_id},{churn_date},pricing,0.0,False,True,False,Switched vendor"
+            )
+
+    return {
+        RAVENSTACK_URLS["accounts"]: ("\n".join(acct_rows) + "\n").encode("utf-8"),
+        RAVENSTACK_URLS["subscriptions"]: ("\n".join(sub_rows) + "\n").encode("utf-8"),
+        RAVENSTACK_URLS["feature_usage"]: ("\n".join(usage_rows) + "\n").encode("utf-8"),
+        RAVENSTACK_URLS["support_tickets"]: ("\n".join(ticket_rows) + "\n").encode("utf-8"),
+        RAVENSTACK_URLS["churn_events"]: ("\n".join(churn_rows) + "\n").encode("utf-8"),
+    }
+
+
+def test_e2e_scrapling_ravenstack_cli_train_score_and_evaluate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify deterministic offline Scrapling RavenStack ingestion, training, scoring, and evaluation."""
+    payloads = _build_offline_ravenstack_csv_map()
+
+    class _MockResponse:
+        def __init__(self, body: bytes) -> None:
+            self.status = 200
+            self.body = body
+            self.text = body.decode("utf-8")
+
+    class _OfflineFetcher:
+        @staticmethod
+        def get(url: str, timeout: int = 30, impersonate: str | None = None) -> _MockResponse:
+            return _MockResponse(payloads[url])
+
+    monkeypatch.setattr("src.data.scraper.Fetcher", _OfflineFetcher)
+
+    db_path = tmp_path / "ravenstack_e2e.db"
+    model_dir = tmp_path / "ravenstack_models"
+    report_path = tmp_path / "model_evaluation_report.json"
+
+    assert (
+        cli_main(
+            [
+                "--seed",
+                "--source",
+                "scrapling",
+                "--train",
+                "--score",
+                "--evaluate",
+                "--db-path",
+                str(db_path),
+                "--model-dir",
+                str(model_dir),
+                "--model-name",
+                "xgb_churn_v1",
+                "--n-hpo-trials",
+                "0",
+                "--report-path",
+                str(report_path),
+            ]
+        )
+        == 0
+    )
+
+    counts = get_table_counts(db_path)
+    assert counts["accounts"] == 24
+    assert counts["subscriptions"] == 24
+    assert counts["churn_events"] == 10
+    assert counts["churn_labels"] > 0
+    assert counts["churn_predictions"] == 24
+    assert counts["save_plays"] > 0
+
+    panel_df = build_temporal_training_panel(db_path=db_path, observation_days=90)
+    assert not panel_df.empty
+    assert panel_df[list(CANONICAL_FEATURES)].isna().sum().sum() == 0
+
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["selected_model"] == "xgb_churn_v1"
+    assert report["data_source"] == "scrapling_ravenstack"
+    assert "xgboost" in report["model_comparison"]
+    assert "logistic_regression" in report["model_comparison"]
+    for model_key in ("xgboost", "logistic_regression"):
+        m = report["model_comparison"][model_key]
+        assert 0.0 <= m["roc_auc"] <= 1.0
+        assert 0.0 <= m["pr_auc"] <= 1.0
+        assert 0.0 <= m["brier_score"] <= 1.0
+
+    batch_res = run_batch_scoring(
+        db_path=db_path,
+        model_dir=model_dir,
+        model_name="xgb_churn_v1",
+        anchor_date=pd.Timestamp("2024-10-18T00:00:00+00:00"),
+        write_save_plays=False,
+        write_audit_log=False,
+    )
+    assert batch_res.accounts_scored > 0
+    assert not batch_res.predictions.empty

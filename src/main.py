@@ -16,6 +16,7 @@ from src.api.routes import _heuristic_score_and_drivers, _payload_to_feature_dic
 from src.config import AppConfig, get_config
 from src.data.db import (
     get_sqlite_connection,
+    get_table_counts,
     init_sqlite_schema,
     load_accounts,
     load_churn_labels,
@@ -23,6 +24,7 @@ from src.data.db import (
     load_usage_events,
 )
 from src.data.generator import seed_sqlite_database
+from src.data.scraper import ingest_ravenstack_to_sqlite
 from src.explainability.shap_explainer import ShapChurnExplainer
 from src.features.rfm_velocity import CANONICAL_FEATURES, build_feature_matrix
 from src.features.temporal_split import temporal_train_cal_test_split
@@ -106,8 +108,12 @@ def run_seed(
     n_accounts: int = 300,
     n_days: int = 120,
     seed: int = 42,
+    source: Literal["scrapling", "synthetic"] = "synthetic",
+    fetcher: Any = None,
 ) -> dict[str, int]:
-    """Initialize SQLite schema and seed synthetic B2B SaaS data."""
+    """Initialize SQLite schema and seed data via Scrapling (RavenStack) or synthetic generator."""
+    if source == "scrapling":
+        return ingest_ravenstack_to_sqlite(db_path=db_path, fetcher=fetcher)
     return seed_sqlite_database(db_path=db_path, n_accounts=n_accounts, n_days=n_days, seed=seed)
 
 
@@ -121,13 +127,22 @@ def run_train(
     n_days: int = 120,
     seed: int = 42,
     n_hpo_trials: int = 0,
+    source: Literal["scrapling", "synthetic"] = "synthetic",
+    fetcher: Any = None,
 ) -> dict[str, Any]:
     """Seed/load DB, build temporal feature matrix, train calibrated model, and save bundle."""
     init_sqlite_schema(db_path)
     accounts = load_accounts(db_path)
     labels = load_churn_labels(db_path)
     if accounts.empty or labels.empty:
-        run_seed(db_path=db_path, n_accounts=n_accounts, n_days=n_days, seed=seed)
+        run_seed(
+            db_path=db_path,
+            n_accounts=n_accounts,
+            n_days=n_days,
+            seed=seed,
+            source=source,
+            fetcher=fetcher,
+        )
 
     panel_df = build_temporal_training_panel(
         db_path=db_path,
@@ -331,8 +346,11 @@ def run_evaluate(
     db_path: Path,
     model_dir: Path,
     model_name: str | None = None,
+    report_path: Path | None = None,
+    n_hpo_trials: int = 0,
+    seed: int = 42,
 ) -> dict[str, Any]:
-    """Evaluate persisted model artifact on temporal holdout if DB labels are available."""
+    """Evaluate persisted model artifact on temporal holdout and optionally write report JSON."""
     resolved_name = model_name or _select_model_artifact_name(model_dir, config.primary_model_type)
     if resolved_name is None or not (model_dir / f"{resolved_name}.joblib").exists():
         raise FileNotFoundError(f"No trained model artifact found in {model_dir}. Run --train first.")
@@ -345,6 +363,14 @@ def run_evaluate(
         "model_name": resolved_name,
         "model_type": metadata.get("model_type"),
         "version": metadata.get("version", "1.0.0"),
+        "selected_model": resolved_name,
+        "roc_auc": metadata.get("roc_auc"),
+        "pr_auc": metadata.get("pr_auc"),
+        "f1": metadata.get("f1"),
+        "brier_score": metadata.get("brier_score"),
+        "threshold": threshold,
+        "feature_names": feature_names,
+        "created_at": metadata.get("created_at"),
         "stored_metadata_metrics": {
             "roc_auc": metadata.get("roc_auc"),
             "pr_auc": metadata.get("pr_auc"),
@@ -355,6 +381,9 @@ def run_evaluate(
     }
 
     if db_path.exists():
+        table_counts = get_table_counts(db_path)
+        report["dataset_counts"] = table_counts
+        report["data_source"] = "scrapling_ravenstack" if table_counts.get("subscriptions", 0) > 0 else "synthetic"
         labels = load_churn_labels(db_path)
         if not labels.empty:
             panel_df = build_temporal_training_panel(
@@ -369,8 +398,64 @@ def run_evaluate(
             report["holdout_evaluation"] = {
                 **eval_metrics,
                 **cal_metrics,
+                "n_panel_rows": int(len(panel_df)),
                 "n_test_rows": int(len(test_df)),
             }
+
+            # Evaluate persisted or baseline companion model for side-by-side comparison.
+            comparison: dict[str, Any] = {
+                str(metadata.get("model_type") or resolved_name): {
+                    "model_name": resolved_name,
+                    **eval_metrics,
+                    **cal_metrics,
+                    "best_params": metadata.get("extra", {}).get("best_params", {}),
+                }
+            }
+            companion_type: Literal["xgboost", "logistic_regression"] = (
+                "logistic_regression" if metadata.get("model_type") == "xgboost" else "xgboost"
+            )
+            companion_name = "logreg_baseline_v1" if companion_type == "logistic_regression" else "xgb_churn_v1"
+            if (model_dir / f"{companion_name}.joblib").exists():
+                comp_model, comp_meta = load_model_bundle(model_dir, companion_name)
+                comp_feats = [str(f) for f in comp_meta.get("feature_names", [])] or list(CANONICAL_FEATURES)
+                comp_thresh = float(comp_meta.get("threshold", config.churn_threshold))
+                comp_probs = comp_model.predict_proba(test_df[comp_feats])[:, 1]
+                comp_eval = evaluate_binary_classifier(y_test, comp_probs, threshold=comp_thresh)
+                comp_cal = compute_calibration_metrics(y_test, comp_probs)
+                comparison[companion_type] = {
+                    "model_name": companion_name,
+                    **comp_eval,
+                    **comp_cal,
+                    "best_params": comp_meta.get("extra", {}).get("best_params", {}),
+                }
+            else:
+                comp_res = train_churn_model(
+                    df=panel_df,
+                    feature_cols=list(CANONICAL_FEATURES),
+                    target_col="churned",
+                    date_col="anchor_date",
+                    model_type=companion_type,
+                    calibration_method="sigmoid",
+                    threshold_objective="f1",
+                    save_lift=config.expected_save_lift,
+                    intervention_cost_usd=config.intervention_cost_usd,
+                    n_hpo_trials=n_hpo_trials,
+                    random_state=seed,
+                )
+                comp_probs = comp_res.model.predict_proba(test_df[list(CANONICAL_FEATURES)])[:, 1]
+                comp_cal = compute_calibration_metrics(y_test, comp_probs)
+                comparison[companion_type] = {
+                    "model_name": companion_name,
+                    **comp_res.metrics,
+                    **comp_cal,
+                    "best_params": comp_res.best_params,
+                }
+            report["model_comparison"] = comparison
+
+    if report_path is not None:
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        report["report_path"] = str(report_path)
 
     return report
 
@@ -378,7 +463,13 @@ def run_evaluate(
 def build_parser() -> argparse.ArgumentParser:
     """Build CLI argument parser."""
     parser = argparse.ArgumentParser(description="Churn Decision Engine CLI")
-    parser.add_argument("--seed", action="store_true", help="Initialize DB schema and seed synthetic B2B data")
+    parser.add_argument("--seed", action="store_true", help="Initialize DB schema and seed data")
+    parser.add_argument(
+        "--source",
+        choices=["scrapling", "synthetic"],
+        default="synthetic",
+        help="Data source for --seed / auto-seed ('scrapling' for RavenStack, 'synthetic' for generated)",
+    )
     parser.add_argument("--train", action="store_true", help="Run model training pipeline")
     parser.add_argument("--score", action="store_true", help="Run batch churn scoring")
     parser.add_argument("--evaluate", action="store_true", help="Evaluate saved model artifacts")
@@ -395,11 +486,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--n-days", type=int, default=120, help="Number of history days to simulate")
     parser.add_argument("--random-seed", type=int, default=42, help="Deterministic RNG seed")
     parser.add_argument("--n-hpo-trials", type=int, default=0, help="Optuna HPO trial count")
+    parser.add_argument(
+        "--report-path",
+        type=Path,
+        default=None,
+        help="Optional output path for JSON evaluation report",
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Execute requested CLI action."""
+    """Execute requested CLI actions."""
     args = build_parser().parse_args(argv)
     config = get_config()
     db_path = args.db_path or config.db_path
@@ -410,18 +507,20 @@ def main(argv: list[str] | None = None) -> int:
         else ("logistic_regression" if config.primary_model_type == "logistic_regression" else "xgboost")
     )
 
+    results: dict[str, Any] = {}
+
     if args.seed:
         counts = run_seed(
             db_path=db_path,
             n_accounts=args.n_accounts,
             n_days=args.n_days,
             seed=args.random_seed,
+            source=args.source,
         )
-        print(json.dumps({"action": "seed", "db_path": str(db_path), "counts": counts}, indent=2))
-        return 0
+        results["seed"] = {"db_path": str(db_path), "source": args.source, "counts": counts}
 
     if args.train:
-        summary = run_train(
+        results["train"] = run_train(
             config=config,
             db_path=db_path,
             model_dir=model_dir,
@@ -431,31 +530,40 @@ def main(argv: list[str] | None = None) -> int:
             n_days=args.n_days,
             seed=args.random_seed,
             n_hpo_trials=args.n_hpo_trials,
+            source=args.source,
         )
-        print(json.dumps({"action": "train", **summary}, indent=2))
-        return 0
 
     if args.score:
-        summary = run_score(
+        results["score"] = run_score(
             config=config,
             db_path=db_path,
             model_dir=model_dir,
             model_name=args.model_name if (model_dir / f"{args.model_name}.joblib").exists() else None,
         )
-        print(json.dumps({"action": "score", **summary}, indent=2))
-        return 0
 
     if args.evaluate:
-        report = run_evaluate(
+        resolved_report_path = args.report_path
+        if resolved_report_path is None and Path(model_dir).resolve() == Path(config.model_dir).resolve():
+            resolved_report_path = Path("docs/models/model_evaluation_report.json")
+        results["evaluate"] = run_evaluate(
             config=config,
             db_path=db_path,
             model_dir=model_dir,
             model_name=args.model_name if (model_dir / f"{args.model_name}.joblib").exists() else None,
+            report_path=resolved_report_path,
+            n_hpo_trials=args.n_hpo_trials,
+            seed=args.random_seed,
         )
-        print(json.dumps({"action": "evaluate", **report}, indent=2))
+
+    if not results:
+        build_parser().print_help()
         return 0
 
-    build_parser().print_help()
+    if len(results) == 1:
+        action, payload = next(iter(results.items()))
+        print(json.dumps({"action": action, **payload}, indent=2))
+    else:
+        print(json.dumps({"actions": list(results.keys()), **results}, indent=2))
     return 0
 
 
