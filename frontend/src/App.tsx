@@ -3,6 +3,7 @@ import {
   Activity,
   AlertTriangle,
   ArrowUpDown,
+  BookOpen,
   CheckCircle2,
   DollarSign,
   Play,
@@ -97,7 +98,7 @@ const fmtPct = (val: number | null | undefined) =>
 type SortKey = "arr_usd" | "latest_churn_probability" | "expected_save_value_usd";
 
 export default function App() {
-  const [tab, setTab] = useState<"accounts" | "strategies" | "simulator">("accounts");
+  const [tab, setTab] = useState<"accounts" | "strategies" | "simulator" | "info">("accounts");
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [evalMetrics, setEvalMetrics] = useState<ModelEvaluationResponse | null>(null);
   const [customers, setCustomers] = useState<CustomerSummary[]>([]);
@@ -282,6 +283,7 @@ export default function App() {
               ["accounts", "Accounts & TreeSHAP", Users],
               ["strategies", "Save Strategies", Sparkles],
               ["simulator", "What-If Simulator", Sliders],
+              ["info", "Project Info & Guide", BookOpen],
             ] as const
           ).map(([key, label, Icon]) => (
             <button
@@ -693,6 +695,67 @@ export default function App() {
                   )}
                 </div>
               )}
+            </div>
+          </div>
+        )}
+
+        {tab === "info" && (
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            <div className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/60 p-6">
+              <h2 className="text-base font-semibold text-slate-100">What This Project Does</h2>
+              <p className="text-sm leading-relaxed text-slate-300">
+                <strong>Churn Decision Engine</strong> is an explainable AI retention platform for B2B SaaS teams.
+                It predicts which accounts are likely to churn, explains <em>why</em> using TreeSHAP feature
+                attributions, generates actionable counterfactual recourse (with immutable firmographics locked),
+                and prioritizes Customer Success outreach by <strong>Expected Save Value</strong>.
+              </p>
+              <div className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/60 p-4 text-xs text-slate-300">
+                <div className="font-semibold text-indigo-300">Decision Formula</div>
+                <code>Expected Save Value = P(churn) × ARR × expected_save_lift − intervention_cost</code>
+                <p className="text-slate-400">
+                  Accounts are ranked by net expected value so retention budgets target high-impact saves first.
+                </p>
+              </div>
+              <div className="space-y-2 text-xs text-slate-300">
+                <div className="font-semibold uppercase tracking-wider text-slate-400">How to Use Each Tab</div>
+                <ul className="list-disc space-y-1.5 pl-4">
+                  <li>
+                    <strong>Accounts &amp; TreeSHAP:</strong> Filter by risk tier or search by ID/company, sort by ARR,
+                    Churn Prob, or ESV, and click any row to inspect local TreeSHAP drivers, counterfactual options,
+                    and dispatch a save play.
+                  </li>
+                  <li>
+                    <strong>Save Strategies:</strong> Enter an optional intervention budget or minimum ESV threshold
+                    and click <em>Optimize Queue</em> to rank plays, then dispatch outreach via Slack, webhook, or SMTP.
+                  </li>
+                  <li>
+                    <strong>What-If Simulator:</strong> Load a preset profile or adjust behavioral levers (seat
+                    utilization, recency, onboarding, ticket SLA) to test live predictions and SHAP drivers.
+                  </li>
+                </ul>
+              </div>
+            </div>
+
+            <div className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/60 p-6">
+              <h2 className="text-base font-semibold text-slate-100">Pipeline, CLI &amp; Architecture</h2>
+              <div className="space-y-2 text-xs text-slate-300">
+                <div className="font-semibold uppercase tracking-wider text-slate-400">CLI Commands</div>
+                <div className="space-y-1.5 rounded-lg border border-slate-800 bg-slate-950/80 p-3 font-mono text-slate-300">
+                  <div>python -m src.main --seed &nbsp;&nbsp;&nbsp;&nbsp;# Ingest RavenStack / synthetic data</div>
+                  <div>python -m src.main --train &nbsp;&nbsp;&nbsp;# Walk-forward XGBoost + calibration</div>
+                  <div>python -m src.main --score &nbsp;&nbsp;&nbsp;# Batch score &amp; persist save plays</div>
+                  <div>python -m src.main --evaluate # Evaluate holdout ROC-AUC / F1 / Brier</div>
+                </div>
+              </div>
+              <div className="space-y-2 text-xs text-slate-300">
+                <div className="font-semibold uppercase tracking-wider text-slate-400">Core Stack</div>
+                <ul className="list-disc space-y-1 pl-4 text-slate-300">
+                  <li><strong>Ingestion:</strong> Scrapling (<code>src/data/scraper.py</code>) + SQLite / PostgreSQL + ClickHouse</li>
+                  <li><strong>Modeling &amp; XAI:</strong> XGBoost, Logistic Regression, CalibratedClassifierCV, TreeSHAP, DiCE</li>
+                  <li><strong>Serving &amp; Cache:</strong> FastAPI (<code>/api/*</code>), HybridCache (Redis + in-memory TTL)</li>
+                  <li><strong>Security &amp; Ops:</strong> SHA-256 artifact verification, optional <code>API_AUTH_KEY</code>, Cloudflare One Tunnel + Access</li>
+                </ul>
+              </div>
             </div>
           </div>
         )}

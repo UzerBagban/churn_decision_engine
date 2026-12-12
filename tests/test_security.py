@@ -65,3 +65,41 @@ def test_api_auth_key_and_nan_rejection(tmp_path: Path) -> None:
             headers={"Content-Type": "application/json"},
         )
         assert nan_resp.status_code == 422
+
+
+def test_production_requires_api_auth_key(tmp_path: Path) -> None:
+    cfg = AppConfig(db_path=tmp_path / "prod_sec.db", app_env="production", api_auth_key="")
+    app = create_app(cfg)
+    with TestClient(app) as client:
+        resp = client.post("/api/cache/invalidate", json={})
+        assert resp.status_code == 503
+
+
+def test_ssrf_and_email_header_injection_blocked() -> None:
+    from src.data.scraper import _validate_dataset_url
+    from src.strategy.outreach import send_email_outreach, send_webhook_outreach
+
+    with pytest.raises(ValueError, match="https://"):
+        _validate_dataset_url("http://169.254.169.254/latest/meta-data/")
+    with pytest.raises(ValueError, match="Blocked"):
+        _validate_dataset_url("https://127.0.0.1/data.csv")
+
+    wh_res = send_webhook_outreach(
+        "webhook",
+        "acct_1",
+        "Playbook",
+        {},
+        live=True,
+        webhook_url="http://169.254.169.254/hook",
+    )
+    assert wh_res["status"] == "failed"
+
+    em_res = send_email_outreach(
+        "acct_1",
+        "Playbook\r\nBcc: evil@attacker.com",
+        {},
+        email_to="victim@example.com, extra@attacker.com",
+        smtp_host="smtp.example.com",
+        live=True,
+    )
+    assert em_res["status"] == "failed"

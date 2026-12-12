@@ -4,13 +4,17 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from email.message import EmailMessage
+from email.utils import parseaddr
 import hashlib
 import hmac
+import inspect
+import ipaddress
 import json
 import os
 from pathlib import Path
 import re
 import smtplib
+import ssl
 from typing import Any, Literal, Mapping, Sequence
 import urllib.parse
 import uuid
@@ -182,6 +186,45 @@ def _build_channel_payload(
     }
 
 
+def _validate_webhook_url(url: str) -> None:
+    """Require HTTPS and block loopback/link-local/private IP webhook targets."""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        raise ValueError("Webhook URL must use https:// with a valid host")
+    host = parsed.hostname.lower()
+    if host == "localhost" or host.endswith(".localhost"):
+        raise ValueError("Blocked loopback webhook host")
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+            raise ValueError("Blocked non-public webhook IP")
+    except ValueError as exc:
+        if "Blocked" in str(exc):
+            raise
+
+
+def _sanitize_header_text(value: str) -> str:
+    """Reject CR/LF characters to prevent email header injection."""
+    if "\r" in value or "\n" in value:
+        raise ValueError("Header value contains disallowed newline characters")
+    return value
+
+
+def _validate_single_email(address: str, *, require_at: bool = True) -> str:
+    """Validate that address is a single email without header injection or multiple recipients."""
+    cleaned = _sanitize_header_text(address.strip())
+    if "," in cleaned or ";" in cleaned:
+        raise ValueError("Multiple email recipients are not allowed")
+    if not require_at and "@" not in cleaned:
+        if not cleaned or " " in cleaned:
+            raise ValueError(f"Invalid sender address: {address}")
+        return cleaned
+    _, parsed_addr = parseaddr(cleaned)
+    if not parsed_addr or "@" not in parsed_addr or any(c in parsed_addr for c in (",", ";", " ")):
+        raise ValueError(f"Invalid email address: {address}")
+    return parsed_addr
+
+
 def send_slack_outreach(
     account_id: str,
     playbook_name: str,
@@ -235,6 +278,7 @@ def send_slack_outreach(
         )
 
     try:
+        _validate_webhook_url(webhook_url)
         response = httpx.post(webhook_url, json=slack_body, timeout=timeout)
         response.raise_for_status()
         return {
@@ -321,6 +365,7 @@ def send_webhook_outreach(
         headers["CF-Access-Client-Secret"] = cf_secret
 
     try:
+        _validate_webhook_url(url)
         response = httpx.post(url, json=body, headers=headers, timeout=timeout)
         response.raise_for_status()
         return {
@@ -414,21 +459,40 @@ def send_email_outreach(
         parsed_tls = _parse_optional_bool(tls_env)
         use_tls = parsed_tls if parsed_tls is not None else (port == 587)
 
-    msg = EmailMessage()
-    msg["Subject"] = str(payload.get("subject", f"[{playbook_name}] Recommended retention check-in for {account_id}"))
-    msg["From"] = sender
-    msg["To"] = recipient
-    msg.set_content(str(payload.get("body_preview", "")))
-
     try:
-        with smtplib.SMTP(host, port, timeout=timeout) as server:
-            if use_tls:
-                server.ehlo()
-                server.starttls()
-                server.ehlo()
-            if user and password:
-                server.login(user, password)
-            server.send_message(msg)
+        clean_subject = _sanitize_header_text(
+            str(payload.get("subject", f"[{playbook_name}] Recommended retention check-in for {account_id}"))
+        )
+        clean_sender = _validate_single_email(sender, require_at=(sender != user))
+        clean_recipient = _validate_single_email(recipient, require_at=True)
+
+        msg = EmailMessage()
+        msg["Subject"] = clean_subject
+        msg["From"] = clean_sender
+        msg["To"] = clean_recipient
+        msg.set_content(str(payload.get("body_preview", "")))
+
+        if (user and password) and not use_tls:
+            raise ValueError("SMTP authentication requires TLS (smtp_use_tls=True)")
+
+        tls_context = ssl.create_default_context()
+        if use_tls and port == 465 and hasattr(smtplib, "SMTP_SSL"):
+            with smtplib.SMTP_SSL(host, port, timeout=timeout, context=tls_context) as server:
+                if user and password:
+                    server.login(user, password)
+                server.send_message(msg)
+        else:
+            with smtplib.SMTP(host, port, timeout=timeout) as server:
+                if use_tls:
+                    server.ehlo()
+                    if "context" in inspect.signature(server.starttls).parameters:
+                        server.starttls(context=tls_context)
+                    else:
+                        server.starttls()
+                    server.ehlo()
+                if user and password:
+                    server.login(user, password)
+                server.send_message(msg)
         return {
             "channel": "email",
             "adapter": "smtp",

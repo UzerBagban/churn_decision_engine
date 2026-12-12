@@ -6,9 +6,30 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import inspect
 import io
+import ipaddress
 import json
 from pathlib import Path
 from typing import Any, Mapping
+import urllib.parse
+
+MAX_CSV_BYTES = 50 * 1024 * 1024
+
+
+def _validate_dataset_url(url: str) -> None:
+    """Require HTTPS and block loopback/link-local/private IP targets."""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        raise ValueError(f"Dataset URL must use https:// with a valid host: {url}")
+    host = parsed.hostname.lower()
+    if host == "localhost" or host.endswith(".localhost"):
+        raise ValueError(f"Blocked loopback dataset host: {host}")
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+            raise ValueError(f"Blocked non-public dataset IP: {host}")
+    except ValueError as exc:
+        if "Blocked" in str(exc):
+            raise
 
 import pandas as pd
 from scrapling.fetchers import Fetcher
@@ -111,6 +132,7 @@ def _fetch_csv_dataframe(
     timeout: int = 30,
 ) -> pd.DataFrame:
     """Fetch a CSV over HTTP via Scrapling Fetcher.get and parse it into a DataFrame."""
+    _validate_dataset_url(url)
     active_fetcher = fetcher if fetcher is not None else Fetcher
     get_fn = active_fetcher.get
 
@@ -140,11 +162,16 @@ def _fetch_csv_dataframe(
 
     body = getattr(response, "body", None)
     if isinstance(body, (bytes, bytearray)) and len(body) > 0:
+        if len(body) > MAX_CSV_BYTES:
+            raise ValueError(f"Dataset CSV exceeds max size ({MAX_CSV_BYTES} bytes): {url}")
         return pd.read_csv(io.BytesIO(bytes(body)))
 
     text = getattr(response, "text", None)
     if text is not None and str(text).strip():
-        return pd.read_csv(io.StringIO(str(text)))
+        raw_text = str(text)
+        if len(raw_text.encode("utf-8")) > MAX_CSV_BYTES:
+            raise ValueError(f"Dataset CSV exceeds max size ({MAX_CSV_BYTES} bytes): {url}")
+        return pd.read_csv(io.StringIO(raw_text))
 
     raise ValueError(f"Empty response payload received from {url}")
 

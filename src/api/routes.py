@@ -49,9 +49,12 @@ router = APIRouter(prefix="/api")
 
 
 def _require_api_auth(request: Request) -> None:
-    """Enforce X-API-Key or Bearer token on mutating routes when API_AUTH_KEY is configured."""
-    expected = str(getattr(request.app.state.config, "api_auth_key", "") or "")
+    """Enforce X-API-Key or Bearer token on mutating routes when API_AUTH_KEY is configured or in production."""
+    cfg = request.app.state.config
+    expected = str(getattr(cfg, "api_auth_key", "") or "")
     if not expected:
+        if str(getattr(cfg, "app_env", "")).lower() == "production":
+            raise HTTPException(status_code=503, detail="Server misconfigured: API_AUTH_KEY required in production")
         return
     api_key = request.headers.get("x-api-key", "")
     auth_header = request.headers.get("authorization", "")

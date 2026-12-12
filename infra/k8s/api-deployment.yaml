@@ -15,6 +15,7 @@ spec:
       labels:
         app: churn-decision-api
     spec:
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
