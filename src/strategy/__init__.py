@@ -2,6 +2,7 @@
 
 from src.strategy.outreach import (
     CHANNEL_ALIASES,
+    OutreachDeliveryError,
     SUPPORTED_CHANNELS,
     dispatch_batch_outreach,
     dispatch_outreach,
@@ -9,6 +10,10 @@ from src.strategy.outreach import (
     list_save_plays,
     record_outreach_outcome,
     resolve_channels,
+    sanitize_error_message,
+    send_email_outreach,
+    send_slack_outreach,
+    send_webhook_outreach,
 )
 from src.strategy.save_engine import (
     DEFAULT_INTERVENTION_CONFIG,
@@ -27,6 +32,7 @@ from src.strategy.save_engine import (
 __all__ = [
     "CHANNEL_ALIASES",
     "DEFAULT_INTERVENTION_CONFIG",
+    "OutreachDeliveryError",
     "PLAYBOOK_CATALOG",
     "SUPPORTED_CHANNELS",
     "SavePlayRecommendation",
@@ -41,7 +47,11 @@ __all__ = [
     "prioritize_save_plays",
     "record_outreach_outcome",
     "resolve_channels",
+    "sanitize_error_message",
     "select_playbook",
     "select_playbook_with_rationale",
     "select_top_risk_driver",
+    "send_email_outreach",
+    "send_slack_outreach",
+    "send_webhook_outreach",
 ]
