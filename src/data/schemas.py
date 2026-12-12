@@ -3,8 +3,20 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
-from pydantic import BaseModel, Field
+import math
+from typing import Any, Literal
+from pydantic import BaseModel, Field, field_validator
+
+
+def _na_to_none(value: Any) -> Any:
+    """Convert NaN/pandas-NA values to None for optional schema fields."""
+    if value is None:
+        return None
+    if isinstance(value, float) and math.isnan(value):
+        return None
+    if str(type(value).__name__) == "NAType":
+        return None
+    return value
 
 
 class AccountRecord(BaseModel):
@@ -13,12 +25,44 @@ class AccountRecord(BaseModel):
     account_id: str
     company_name: str
     industry: str
-    plan_tier: Literal["starter", "growth", "enterprise"]
+    country: str = "US"
+    signup_date: str = ""
+    referral_source: str = "organic"
+    plan_tier: Literal["starter", "growth", "enterprise", "Basic", "Pro", "Enterprise"]
+    mrr_usd: float = Field(default=0.0, ge=0.0)
     arr_usd: float = Field(ge=0.0)
     seats_purchased: int = Field(ge=1)
+    is_trial: bool = False
+    billing_frequency: Literal["monthly", "annual"] = "annual"
+    auto_renew_flag: bool = True
+    churn_flag: bool = False
     tenure_days: int = Field(ge=0)
     created_at: datetime
     status: Literal["active", "churned", "paused"] = "active"
+
+
+class SubscriptionRecord(BaseModel):
+    """RavenStack subscription contract record."""
+
+    subscription_id: str
+    account_id: str
+    start_date: str
+    end_date: str | None = None
+    plan_tier: Literal["starter", "growth", "enterprise", "Basic", "Pro", "Enterprise"]
+    seats: int = Field(ge=1)
+    mrr_amount: float = Field(ge=0.0)
+    arr_amount: float = Field(ge=0.0)
+    is_trial: bool = False
+    upgrade_flag: bool = False
+    downgrade_flag: bool = False
+    churn_flag: bool = False
+    billing_frequency: Literal["monthly", "annual"] = "monthly"
+    auto_renew_flag: bool = True
+
+    @field_validator("end_date", mode="before")
+    @classmethod
+    def _normalize_end_date(cls, value: Any) -> Any:
+        return _na_to_none(value)
 
 
 class UsageEventRecord(BaseModel):
@@ -26,10 +70,15 @@ class UsageEventRecord(BaseModel):
 
     event_id: str
     account_id: str
+    subscription_id: str | None = None
     feature_name: str
     event_time: datetime
     event_date: str
     session_id: str
+    usage_count: int = Field(default=1, ge=0)
+    usage_duration_secs: int = Field(default=0, ge=0)
+    error_count: int = Field(default=0, ge=0)
+    is_beta_feature: bool = False
     active_seats: int = Field(default=1, ge=0)
     api_calls: int = Field(default=1, ge=0)
     login_count: int = Field(default=1, ge=0)
@@ -43,10 +92,38 @@ class SupportTicketRecord(BaseModel):
     account_id: str
     created_at: datetime
     resolved_at: datetime | None = None
+    priority: Literal["low", "medium", "high", "urgent"] = "medium"
     severity: Literal["low", "medium", "high", "critical"]
     sla_hours: float = Field(ge=0.0)
+    first_response_time_minutes: float = Field(default=0.0, ge=0.0)
+    satisfaction_score: float | None = Field(default=None, ge=1.0, le=5.0)
+    escalation_flag: bool = False
     escalated: bool = False
     status: Literal["open", "resolved", "escalated"] = "resolved"
+
+    @field_validator("resolved_at", "satisfaction_score", mode="before")
+    @classmethod
+    def _normalize_optional_ticket_fields(cls, value: Any) -> Any:
+        return _na_to_none(value)
+
+
+class ChurnEventRecord(BaseModel):
+    """RavenStack churn event record."""
+
+    churn_event_id: str
+    account_id: str
+    churn_date: str
+    reason_code: str
+    refund_amount_usd: float = Field(default=0.0, ge=0.0)
+    preceding_upgrade_flag: bool = False
+    preceding_downgrade_flag: bool = False
+    is_reactivation: bool = False
+    feedback_text: str | None = None
+
+    @field_validator("feedback_text", mode="before")
+    @classmethod
+    def _normalize_feedback_text(cls, value: Any) -> Any:
+        return _na_to_none(value)
 
 
 class ChurnLabelRecord(BaseModel):
@@ -60,6 +137,11 @@ class ChurnLabelRecord(BaseModel):
     churned: Literal[0, 1]
     cancellation_date: datetime | None = None
     churn_reason: str | None = None
+
+    @field_validator("cancellation_date", "churn_reason", mode="before")
+    @classmethod
+    def _normalize_optional_label_fields(cls, value: Any) -> Any:
+        return _na_to_none(value)
 
 
 class ChurnPredictionRecord(BaseModel):
