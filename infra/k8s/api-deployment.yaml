@@ -2,6 +2,9 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: churn-decision-api
+  labels:
+    app: churn-decision-api
+    app.kubernetes.io/name: churn-decision-engine
 spec:
   replicas: 2
   selector:
@@ -27,6 +30,65 @@ spec:
               drop: ["ALL"]
           ports:
             - containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: churn-engine-config
+          env:
+            - name: CORS_ORIGINS
+              valueFrom:
+                configMapKeyRef:
+                  name: churn-engine-config
+                  key: CORS_ORIGINS
+            - name: CLICKHOUSE_HOST
+              valueFrom:
+                configMapKeyRef:
+                  name: churn-engine-config
+                  key: CLICKHOUSE_HOST
+            - name: CLICKHOUSE_PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: churn-engine-config
+                  key: CLICKHOUSE_PORT
+            - name: CLICKHOUSE_USER
+              valueFrom:
+                configMapKeyRef:
+                  name: churn-engine-config
+                  key: CLICKHOUSE_USER
+            - name: CLICKHOUSE_DATABASE
+              valueFrom:
+                configMapKeyRef:
+                  name: churn-engine-config
+                  key: CLICKHOUSE_DATABASE
+            - name: API_AUTH_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: churn-engine-secrets
+                  key: API_AUTH_KEY
+            - name: POSTGRES_URL
+              valueFrom:
+                secretKeyRef:
+                  name: churn-engine-secrets
+                  key: POSTGRES_URL
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: churn-engine-secrets
+                  key: CLICKHOUSE_PASSWORD
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: churn-engine-secrets
+                  key: REDIS_URL
+            - name: SLACK_WEBHOOK_URL
+              valueFrom:
+                secretKeyRef:
+                  name: churn-engine-secrets
+                  key: SLACK_WEBHOOK_URL
+            - name: OUTREACH_WEBHOOK_URL
+              valueFrom:
+                secretKeyRef:
+                  name: churn-engine-secrets
+                  key: OUTREACH_WEBHOOK_URL
           resources:
             requests:
               cpu: "250m"
@@ -49,6 +111,26 @@ spec:
           volumeMounts:
             - name: tmp-storage
               mountPath: /tmp
+            - name: app-data
+              mountPath: /app/data
       volumes:
         - name: tmp-storage
           emptyDir: {}
+        - name: app-data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  labels:
+    app: churn-decision-api
+    app.kubernetes.io/name: churn-decision-engine
+spec:
+  type: ClusterIP
+  selector:
+    app: churn-decision-api
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000
